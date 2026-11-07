@@ -280,8 +280,13 @@ def _rewrite(
 # ── 2a. vector search ───────────────────────────────────────────────────────────────
 
 
+EMBED_TIMEOUT = 90  # seconds; the first question after a quiet spell can take ~1 minute
+
+
 def _embed(settings: Settings, texts: list[str]) -> list[list[float]]:
-    status, body = _post(settings.embedder_url.rstrip("/") + "/embed", {"texts": texts}, {}, 30)
+    status, body = _post(
+        settings.embedder_url.rstrip("/") + "/embed", {"texts": texts}, {}, EMBED_TIMEOUT
+    )
     if status != 200 or not isinstance(body, dict):
         raise RuntimeError(f"embedder {status}: {str(body)[:200]}")
     return body["vectors"]

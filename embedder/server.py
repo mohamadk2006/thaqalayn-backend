@@ -34,6 +34,11 @@ model = SentenceTransformer(
     MODEL, device="cpu", cache_folder=os.environ.get("MODEL_CACHE", "/models")
 )
 model.max_seq_length = 512
+# The weights are memory-mapped from disk, so under memory pressure the kernel drops them
+# and the next question waits ~1 minute for them to be read back (several chat errors).
+# Copies in ordinary memory stay put (the server has no swap).
+for _p in model.parameters():
+    _p.data = _p.data.clone()
 model.encode(["تهيئة"])  # warm-up, so the first real question is not the slow one
 lock = threading.Lock()
 

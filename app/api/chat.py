@@ -34,6 +34,7 @@ router = APIRouter(tags=["chat"])
 
 BUSY = "الخدمة مشغولة الآن، حاول بعد دقيقة."
 FAILED = "تعذّرت الإجابة الآن، حاول مرة أخرى."
+SEARCH_SLOW = "خدمة البحث في الكتب بطيئة الآن، حاول مرة أخرى بعد قليل."
 OFF = "المحادثة غير مفعّلة على هذا الخادم."
 LIMIT_TEXTS = {
     "daily_limit": "بلغت حدّك اليومي من الأسئلة، يتجدد غداً.",
@@ -117,7 +118,9 @@ def failure(result, log_id: int) -> JSONResponse | None:
             {"detail": BUSY, "id": log_id}, status_code=429, headers={"Retry-After": "60"}
         )
     if result.status == "error":
-        return JSONResponse({"detail": FAILED, "id": log_id}, status_code=502)
+        # the embedder (the search over the books) not answering in time is the usual cause
+        detail = SEARCH_SLOW if "embedder" in (result.error or "") else FAILED
+        return JSONResponse({"detail": detail, "id": log_id}, status_code=502)
     return None
 
 
