@@ -54,10 +54,18 @@ async def lifespan(app: FastAPI):
         from app.services import push_service
 
         pusher = asyncio.create_task(push_service.worker(settings, get_sessionmaker()))
+    warmer = None
+    if settings.chat_keep_warm:
+        from app.services import chat_service
+
+        if chat_service.configured(settings):
+            warmer = asyncio.create_task(chat_service.keep_warm(settings))
     yield
     cleaner.cancel()
     if pusher:
         pusher.cancel()
+    if warmer:
+        warmer.cancel()
     await dispose_engine()
 
 

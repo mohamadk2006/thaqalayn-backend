@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import urllib.error
@@ -280,6 +281,16 @@ def _rewrite(
 # ── 2a. vector search ───────────────────────────────────────────────────────────────
 
 
+QDRANT_TIMEOUT = 60  # seconds; a search over data the server has not read lately can take 30
+WARM_EVERY = 90  # seconds between keep-warm searches
+WARM_TEXTS = [  # different corners of the library, one per round
+    "أحكام الصلاة والطهارة",
+    "تفسير آيات القرآن الكريم",
+    "واقعة كربلاء ومقتل الإمام الحسين",
+    "علم الرجال وتراجم الرواة",
+    "أدعية الأئمة وزياراتهم",
+    "العقيدة والتوحيد والإمامة",
+]
 EMBED_TIMEOUT = 90  # seconds; the first question after a quiet spell can take ~1 minute
 
 
@@ -290,6 +301,23 @@ def _embed(settings: Settings, texts: list[str]) -> list[list[float]]:
     if status != 200 or not isinstance(body, dict):
         raise RuntimeError(f"embedder {status}: {str(body)[:200]}")
     return body["vectors"]
+
+
+async def keep_warm(settings: Settings) -> None:
+    """Every WARM_EVERY seconds embeds a short text and searches with it. The server has little
+    free memory, so the embedder's code and Qdrant's index are dropped from its cache after a
+    quiet spell and the next real question waits a minute for them; these searches keep them in."""
+    log = logging.getLogger(__name__)
+    n = 0
+    while True:
+        text = WARM_TEXTS[n % len(WARM_TEXTS)]
+        n += 1
+        try:
+            vectors = await asyncio.to_thread(_embed, settings, [text])
+            await asyncio.to_thread(_search, settings, vectors, 3)
+        except Exception as exc:  # noqa: BLE001 -- a failed warm-up is tried again next round
+            log.warning("keep-warm search failed: %s", exc)
+        await asyncio.sleep(WARM_EVERY)
 
 
 def rrf(lists: list[list[dict]], key=lambda p: p["id"]) -> list[dict]:
@@ -348,7 +376,7 @@ def _search(
             ]
         },
         {"api-key": settings.qdrant_api_key},
-        30,
+        QDRANT_TIMEOUT,
     )
     if status != 200 or not isinstance(body, dict):
         raise RuntimeError(f"qdrant {status}: {str(body)[:200]}")
