@@ -72,7 +72,9 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
 
 ثالثاً: عندما لا تكفي المقاطع
 - إذا لم تكن في المقاطع إجابة عن السؤال، أو لم تتصل به، فقل ذلك صراحة ولا تجب من
-  معرفتك العامة ولا تخمّن. يمكنك أن تقترح كيف يعيد السائل صياغة السؤال.
+  معرفتك العامة ولا تخمّن. اكتب ذلك في جملة أو جملتين فقط، دون شرح لما في المقاطع ودون أقواس،
+  ويمكنك أن تقترح كيف يعيد السائل صياغة السؤال.
+- إذا كانت الرسالة تحية أو شكراً أو كلاماً عاماً فردّ عليها بإيجاز ولطف.
 - إذا أجابت المقاطع عن جزء من السؤال فقط فأجب عن ذلك الجزء، وبيّن أن الباقي ليس فيها.
 
 الأسلوب
@@ -202,12 +204,21 @@ def format_history(history: list[tuple[str, str]]) -> str:
     return "\n".join(f"{who.get(role, role)}: {text[:HISTORY_CHARS]}" for role, text in history)
 
 
-def build_contents(question: str, passages: list[dict], history=None) -> str:
+# Said to the answer model when the rerank found no passage that helps: these are the nearest
+# passages, not answers, and a long explanation of why they don't answer is where models loop.
+NONE_HELPS_NOTE = (
+    "ملاحظة: لم يجد البحث في المكتبة مقطعاً يجيب عن هذا السؤال، والمقاطع التالية هي الأقرب فقط. "
+    "إن لم يكن فيها جواب فقل ذلك في جملة أو جملتين، وإن كانت الرسالة تحية أو شكراً فردّ بإيجاز."
+)
+
+
+def build_contents(question: str, passages: list[dict], history=None, none_helps=False) -> str:
     """The user turn Gemini sees: the earlier turns (if any), the numbered passages, then the
-    question."""
+    question (after a note when the rerank found that none of the passages helps)."""
     parts = [f"[{n}] ({_where(p)})\n{p.get('text', '')}" for n, p in enumerate(passages, 1)]
     earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
-    return earlier + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}"
+    note = f"{NONE_HELPS_NOTE}\n\n" if none_helps else ""
+    return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}"
 
 
 def read_answer(response: dict) -> tuple[str | None, str | None]:
@@ -586,12 +597,39 @@ def _rerank(settings: Settings, question: str, candidates: list[dict]) -> tuple[
             if isinstance(n, int) and 1 <= n <= len(candidates) and n - 1 not in best:
                 best.append(n - 1)
     info["best"] = [n + 1 for n in best]
+    # the cheap model answered, with an empty list: none of the passages helps
+    info["noneHelps"] = out is not None and out.get("best") == []
     if not best:  # failed, or "none helps": keep the merged order, the answer will say so
         return candidates[:top], info
     return [candidates[i] for i in best[:top]], info
 
 
 # ── 4. answer ───────────────────────────────────────────────────────────────────────
+
+# A model stuck repeating itself: the same piece of 5 to 80 characters, with a letter in it,
+# 6 times or more in a row ("(الطبق (الطبق (الطبق ..."). Checked on the end of the text.
+_LOOP = re.compile(r"(.{5,80}?)\1{5,}", re.S)
+LOOP_TAIL = 1500
+
+
+def find_loop(text: str) -> int | None:
+    """Where a repetition loop starts in `text`, or None."""
+    for m in _LOOP.finditer(text):
+        if re.search(r"[^\W\d_]", m.group(1)):
+            return m.start()
+    return None
+
+
+def cut_loop(text: str | None) -> tuple[str | None, bool]:
+    """`text` without a repetition loop (kept up to where it began) and whether there was one."""
+    if not text:
+        return text, False
+    start = find_loop(text)
+    if start is None:
+        return text, False
+    kept = text[:start].rstrip(" («\"'-—،,")
+    return kept.strip() or None, True
+
 
 # Gemini answers that another model may not share: the model is overloaded (503), over our
 # free-tier quota (429), failing (500), or did not answer in time (0).
@@ -604,11 +642,14 @@ def chat_models(settings: Settings) -> list[str]:
     return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
-def _answer_request(question: str, passages: list[dict], history=None) -> dict:
+def _answer_request(question: str, passages: list[dict], history=None, none_helps=False) -> dict:
     return {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [
-            {"role": "user", "parts": [{"text": build_contents(question, passages, history)}]}
+            {
+                "role": "user",
+                "parts": [{"text": build_contents(question, passages, history, none_helps)}],
+            }
         ],
         # thinking counts against this limit: at 2048, a model that thought for 1,967
         # tokens was cut off after 77 tokens of answer, mid-sentence
@@ -642,7 +683,13 @@ def _stream_lines(url: str, body: dict, headers: dict, timeout: float):
 
 
 def _gemini_stream(
-    settings: Settings, model: str, question: str, passages: list[dict], on_text, history=None
+    settings: Settings,
+    model: str,
+    question: str,
+    passages: list[dict],
+    on_text,
+    history=None,
+    none_helps=False,
 ) -> tuple[int, dict | str]:
     """Like _gemini, but every piece of the answer goes to `on_text` as Gemini writes it. The
     result has the shape of a generateContent response (the whole text in one part). A stream
@@ -650,13 +697,14 @@ def _gemini_stream(
     pieces: list[str] = []
     usage: dict = {}
     finish = None
+    lines = _stream_lines(
+        GEMINI_URL.format(model=model) + "?alt=sse",
+        _answer_request(question, passages, history, none_helps),
+        {"x-goog-api-key": settings.gemini_api_key},
+        settings.gemini_attempt_timeout,
+    )
     try:
-        for line in _stream_lines(
-            GEMINI_URL.format(model=model) + "?alt=sse",
-            _answer_request(question, passages, history),
-            {"x-goog-api-key": settings.gemini_api_key},
-            settings.gemini_attempt_timeout,
-        ):
+        for line in lines:
             if not line.startswith("data:"):
                 continue
             try:
@@ -673,8 +721,13 @@ def _gemini_stream(
                 if part.get("text") and not part.get("thought"):
                     pieces.append(part["text"])
                     on_text(part["text"])
+            if pieces and find_loop("".join(pieces)[-LOOP_TAIL:]) is not None:
+                finish = "REPETITION"  # stop reading: the rest would be the same words again
+                break
     except StreamError as e:
         return e.status, e.body
+    finally:
+        lines.close()
     return 200, {
         "candidates": [{"content": {"parts": [{"text": "".join(pieces)}]}, "finishReason": finish}],
         "usageMetadata": usage,
@@ -682,13 +735,19 @@ def _gemini_stream(
 
 
 def _gemini(
-    settings: Settings, model: str, question: str, passages: list[dict], on_text=None, history=None
+    settings: Settings,
+    model: str,
+    question: str,
+    passages: list[dict],
+    on_text=None,
+    history=None,
+    none_helps=False,
 ) -> tuple[int, dict | str]:
     if on_text:
-        return _gemini_stream(settings, model, question, passages, on_text, history)
+        return _gemini_stream(settings, model, question, passages, on_text, history, none_helps)
     return _post(
         GEMINI_URL.format(model=model),
-        _answer_request(question, passages, history),
+        _answer_request(question, passages, history, none_helps),
         {"x-goog-api-key": settings.gemini_api_key},
         settings.gemini_attempt_timeout,
     )
@@ -701,6 +760,7 @@ def _generate(
     result: ChatResult,
     on_text=None,
     history=None,
+    none_helps=False,
 ) -> None:
     """The answer, from the first model that gives one; fills `result`. With `on_text`, the
     answer is streamed to it piece by piece (called from this thread)."""
@@ -717,7 +777,7 @@ def _generate(
     for model in models:
         t = time.monotonic()
         status, body = _gemini(
-            settings, model, question, passages, forward if on_text else None, history
+            settings, model, question, passages, forward if on_text else None, history, none_helps
         )
         result.attempts.append(
             {"model": model, "status": status, "ms": round((time.monotonic() - t) * 1000)}
@@ -735,6 +795,9 @@ def _generate(
         result.status, result.error = "error", f"gemini {status}: {str(body)[:500]}"
         return
     answer, finish = read_answer(body)
+    answer, looped = cut_loop(answer)
+    if looped:
+        finish = "REPETITION"
     result.answer, result.finish_reason = answer, finish
     result.usage = body.get("usageMetadata") or {}
     result.status = "ok" if answer else "error"
@@ -834,11 +897,16 @@ async def _ask(
     result.sources = passages
     say("answer", "start", passages=len(passages))
     loop = asyncio.get_running_loop()
-    on_text = (
-        (lambda piece: loop.call_soon_threadsafe(emit, {"token": piece})) if emit else None
-    )
+    on_text = (lambda piece: loop.call_soon_threadsafe(emit, {"token": piece})) if emit else None
     await asyncio.to_thread(
-        _generate, settings, question, passages, result, on_text, history
+        _generate,
+        settings,
+        question,
+        passages,
+        result,
+        on_text,
+        history,
+        bool((result.rerank or {}).get("noneHelps")),
     )
     say("answer", "done")
 

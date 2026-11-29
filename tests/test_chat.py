@@ -456,6 +456,65 @@ def test_a_failed_or_empty_rerank_keeps_the_merged_order(monkeypatch):
         assert [p["sequence"] for p in chosen] == list(range(1, 9))
 
 
+def test_only_an_empty_rerank_answer_says_no_passage_helps(monkeypatch):
+    cands = [_passage(n) for n in range(1, 12)]
+    seen = {}
+    for name, reply in (
+        ("failed", (503, "busy")),
+        ("empty", rerank_reply([])),
+        ("some", rerank_reply([2])),
+    ):
+        monkeypatch.setattr(chat_service, "_post", lambda *a, reply=reply: reply)
+        _, info = chat_service._rerank(Settings(gemini_api_key="g", chat_passages=8), "q", cands)
+        seen[name] = info["noneHelps"]
+    assert seen == {"failed": False, "empty": True, "some": False}
+
+
+def test_the_answer_model_is_told_when_no_passage_helps():
+    told = chat_service.build_contents("ما وصفة الكبسة؟", [PASSAGE], none_helps=True)
+    plain = chat_service.build_contents("ما وصفة الكبسة؟", [PASSAGE])
+    assert chat_service.NONE_HELPS_NOTE in told and chat_service.NONE_HELPS_NOTE not in plain
+    assert told.index(chat_service.NONE_HELPS_NOTE) < told.index("المقاطع:")
+
+
+def test_a_repetition_loop_is_cut_where_it_starts():
+    text = "المقاطع لا تحتوي على وصفة «الكبسة السعودية» " + "(الطبق " * 300
+    kept, looped = chat_service.cut_loop(text)
+    assert looped and kept == "المقاطع لا تحتوي على وصفة «الكبسة السعودية»"
+
+
+def test_ordinary_answers_are_not_taken_for_loops():
+    for text in (
+        "الصبر [1][2][3][4][5][6][7][8] من الإيمان.",
+        "| a | b |\n|---|---|---|---|---|---|---|---|---|\n",
+        "**وللتوضيح:** " + "الصبر مفتاح الفرج. " * 3,
+        "",
+    ):
+        assert chat_service.cut_loop(text) == (text, False)
+
+
+def test_a_streamed_answer_stops_reading_once_it_loops(monkeypatch):
+    def chunk(text):
+        return "data: " + json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]})
+
+    read = []
+
+    def lines(*a):
+        for n in range(400):
+            read.append(n)
+            yield chunk("لا جواب في المقاطع " if n == 0 else "(الطبق ")
+
+    monkeypatch.setattr(chat_service, "_stream_lines", lines)
+    sent = []
+    status, body = chat_service._gemini_stream(
+        Settings(gemini_api_key="g"), "m", "q", [PASSAGE], sent.append
+    )
+    assert status == 200 and len(read) < 20
+    assert body["candidates"][0]["finishReason"] == "REPETITION"
+    answer, looped = chat_service.cut_loop(chat_service.read_answer(body)[0])
+    assert looped and answer == "لا جواب في المقاطع"
+
+
 async def test_the_whole_chat_with_word_search_and_rerank(monkeypatch, logged):
     app = create_app()
     settings = Settings(gemini_api_key="g", qdrant_api_key="q")  # every step on
