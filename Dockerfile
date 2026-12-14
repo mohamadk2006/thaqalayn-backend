@@ -35,4 +35,7 @@ EXPOSE 8000
 # Migrations run on every start, not just the first deploy: they're idempotent
 # (Alembic no-ops once a revision is applied), and this is what lets a Coolify
 # redeploy carry a new migration without a separate manual step.
-CMD ["sh", "-c", ".venv/bin/alembic upgrade head && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+# Several worker processes: one Python process uses one CPU core, and the load test of
+# 2026-12-14 found the single-process API CPU-bound. API_WORKERS (a Coolify environment
+# variable) overrides the count; each worker holds its own memory.
+CMD ["sh", "-c", ".venv/bin/alembic upgrade head && exec .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-3}"]

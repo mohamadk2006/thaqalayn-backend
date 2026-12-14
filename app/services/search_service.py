@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.catalog import LibraryOut, SubjectOut
 from app.schemas.search import SearchHit
 from app.services.arabic import SEARCH_TS_CONFIG, find_original_match, normalize
+from app.services import reader_service
 from app.services.paging import page_text_and_offsets
 
 # Characters of context kept on each side of the match inside a snippet. Large enough to
@@ -71,26 +72,22 @@ def _extract_snippet(text_: str, normalized_query: str) -> tuple[str, int | None
 
 def _load_page_text(books_root: Path, book_id: int, sequence: int, cache: dict) -> str | None:
     """The one place a search hit re-reads its book's JSON file. `cache` is per-call
-    (one search() invocation, keyed by book_id) so several hits landing in the same book
-    -- not unusual for a common phrase -- parse that file once, not once per hit.
+    (one search() invocation, keyed by book and page).
 
     Returns None if the file is missing or the page can't be found in it (the DB row
     should always have a matching JSON page, but a search result disappearing a snippet
     is a far better failure than a 500 over a data mismatch that shouldn't happen).
     """
-    if book_id not in cache:
-        path = books_root / f"{book_id}.json"
-        try:
-            cache[book_id] = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            cache[book_id] = None
-    content = cache[book_id]
-    if content is None:
+    key = (book_id, sequence)
+    if key not in cache:
+        # Only that page's bytes are read, through the reader's page index (built once per
+        # book): parsing whole books here made every search hit cost a full book parse.
+        cache[key] = reader_service.page_text_page(books_root / f"{book_id}.json", sequence)
+    page = cache[key]
+    if page is None:
         return None
-    for page in content.get("pages", []):
-        if page.get("sequence") == sequence:
-            text_, _offsets = page_text_and_offsets(page)
-            return text_
+    text_, _offsets = page_text_and_offsets(page)
+    return text_
     return None
 
 

@@ -6,8 +6,11 @@ so the eventual static/file routes never collide with the JSON API.
 
 import asyncio
 import logging
+import os
 import re
+import tempfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
@@ -47,25 +50,50 @@ async def lifespan(app: FastAPI):
         settings.books_root,
         settings.covers_root,
     )
-    cleaner = asyncio.create_task(_daily_cleanup())
-    pusher = None
+    # The API may run as several worker processes (uvicorn --workers); the background jobs
+    # must run in one of them only, or every push notification would go out once per worker.
+    # The first worker to take the lock runs them; the others keep trying, so the jobs move
+    # to another worker if that one dies.
+    background = asyncio.create_task(_background_jobs(settings))
+    yield
+    background.cancel()
+    await dispose_engine()
+
+
+def _take_background_lock():
+    import fcntl
+
+    path = Path(tempfile.gettempdir()) / "thaqalayn-api-background.lock"
+    f = open(path, "w")  # noqa: SIM115 -- held for the life of the process
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+async def _background_jobs(settings) -> None:
+    while (lock := _take_background_lock()) is None:
+        await asyncio.sleep(60)
+    logging.getLogger(__name__).info("this worker (pid %s) runs the background jobs", os.getpid())
+    tasks = [asyncio.create_task(_daily_cleanup())]
     if settings.push_worker:
         from app.db import get_sessionmaker
         from app.services import push_service
 
-        pusher = asyncio.create_task(push_service.worker(settings, get_sessionmaker()))
-    warmer = None
+        tasks.append(asyncio.create_task(push_service.worker(settings, get_sessionmaker())))
     if settings.chat_keep_warm:
         from app.services import chat_service
 
         if chat_service.configured(settings):
-            warmer = asyncio.create_task(chat_service.keep_warm(settings))
-    yield
-    cleaner.cancel()
-    if pusher:
-        pusher.cancel()
-    if warmer:
-        warmer.cancel()
+            tasks.append(asyncio.create_task(chat_service.keep_warm(settings)))
+    try:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for t in tasks:
+            t.cancel()
+        lock.close()
     await dispose_engine()
 
 

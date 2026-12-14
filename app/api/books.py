@@ -139,13 +139,13 @@ async def get_book_page(
     position in the book (the `sequence` field of a search hit / of the book JSON), not
     its printed label, which is not unique within a book."""
     row, parsed = await _load_published_book(session, settings, book_id)
-    found = reader_service.get_page(parsed, sequence)
+    found = await reader_service.get_page(parsed, sequence)
     if found is None:
         raise HTTPException(404, detail="page not found")
     page, prev_seq, next_seq, section_title = found
     return PageResponse(
         bookId=str(book_id), contentVersion=row.content_version,
-        pageCount=len(parsed.pages), page=page, sectionTitle=section_title,
+        pageCount=parsed.page_count, page=page, sectionTitle=section_title,
         prevSequence=prev_seq, nextSequence=next_seq,
     )
 
@@ -159,5 +159,5 @@ async def get_book_toc(
     row, parsed = await _load_published_book(session, settings, book_id)
     return TocResponse(
         bookId=str(book_id), contentVersion=row.content_version,
-        pageCount=len(parsed.pages), entries=reader_service.get_toc(parsed),
+        pageCount=parsed.page_count, entries=reader_service.get_toc(parsed),
     )
