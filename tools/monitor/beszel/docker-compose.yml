@@ -23,14 +23,14 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: coolify
-      traefik.http.routers.beszel-http.rule: Host(`monitor.thaqalaynlibrary.com`)
-      traefik.http.routers.beszel-http.entrypoints: http
-      traefik.http.routers.beszel-http.middlewares: beszel-https
+      traefik.http.routers.monitor-http.rule: Host(`monitor.thaqalaynlibrary.com`)
+      traefik.http.routers.monitor-http.entrypoints: http
+      traefik.http.routers.monitor-http.middlewares: beszel-https
       traefik.http.middlewares.beszel-https.redirectscheme.scheme: https
-      traefik.http.routers.beszel.rule: Host(`monitor.thaqalaynlibrary.com`)
-      traefik.http.routers.beszel.entrypoints: https
-      traefik.http.routers.beszel.tls: "true"
-      traefik.http.routers.beszel.tls.certresolver: letsencrypt
+      traefik.http.routers.monitor.rule: Host(`monitor.thaqalaynlibrary.com`)
+      traefik.http.routers.monitor.entrypoints: https
+      traefik.http.routers.monitor.tls: "true"
+      traefik.http.routers.monitor.tls.certresolver: letsencrypt
       traefik.http.services.beszel.loadbalancer.server.port: "8090"
 
   beszel-agent:
