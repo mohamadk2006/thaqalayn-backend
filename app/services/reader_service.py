@@ -7,9 +7,10 @@ the whole file for every page request made the API CPU-bound at about 28 request
 JSON object sits in the file (byte offsets), plus the table of contents. A page request then
 reads and parses only that page's bytes.
 
-Indexes are kept in an in-memory LRU per process and in a disk cache shared by the API's
-worker processes (the system temp dir; it is only a cache and is rebuilt when missing). Both
-are keyed by (path, mtime, size), so a re-imported or edited book file naturally misses.
+Indexes are kept in an in-memory LRU per process and saved on disk for all the API's worker
+processes, in a hidden ".reader-index" folder next to the books so they survive redeploys
+(only a cache: rebuilt when missing). Both are keyed by (path, mtime, size), so a
+re-imported or edited book file misses, and its saved index is overwritten.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 from array import array
 from collections import OrderedDict
 from pathlib import Path
@@ -29,9 +29,11 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 _INDEX_VERSION = 1
-_CACHE_SIZE = 3000  # ~10-20 KB each
+_CACHE_SIZE = 1000  # per worker; a miss is a ~1 ms read of the saved index, not a rebuild
 _cache: OrderedDict[tuple[str, int, int], "BookIndex"] = OrderedDict()
-_index_dir = Path(os.environ.get("READER_INDEX_DIR") or Path(tempfile.gettempdir()) / "thaqalayn-reader-index")
+# Saved indexes live in a hidden ".reader-index" folder next to the books, so they survive
+# redeploys (the books folder is a server volume). READER_INDEX_DIR overrides the place.
+_INDEX_FOLDER = ".reader-index"
 
 _WS = re.compile(r"[ \t\n\r]*")
 _DECODER = json.JSONDecoder()
@@ -161,27 +163,33 @@ def _build(raw: bytes) -> dict:
 
 
 def _disk_path(key: tuple[str, int, int]) -> Path:
-    name = hashlib.sha1(f"{key[0]}|{key[1]}|{key[2]}|{_INDEX_VERSION}".encode()).hexdigest()
-    return _index_dir / f"{name}.json"
+    """One saved index per book file; it is overwritten when the book changes."""
+    book = Path(key[0])
+    folder = Path(os.environ.get("READER_INDEX_DIR") or book.parent / _INDEX_FOLDER)
+    name = hashlib.sha1(key[0].encode()).hexdigest()[:20]
+    return folder / f"{name}.json"
 
 
 def _read_disk(key) -> dict | None:
     try:
         data = json.loads(_disk_path(key).read_bytes())
-        return data if data.get("v") == _INDEX_VERSION else None
     except (OSError, ValueError):
         return None
+    if data.get("v") != _INDEX_VERSION or data.get("book") != [key[0], key[1], key[2]]:
+        return None  # an older index of this book, or of another version of the code
+    return data
 
 
 def _write_disk(key, data: dict) -> None:
     target = _disk_path(key)
     try:
-        _index_dir.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        saved = {**data, "book": [key[0], key[1], key[2]]}
+        tmp.write_text(json.dumps(saved, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp, target)
     except OSError:
-        log.warning("could not write the reader index cache in %s", _index_dir, exc_info=True)
+        log.warning("could not save the reader index in %s", target.parent, exc_info=True)
 
 
 def _stat_key(path: Path) -> tuple[str, int, int] | None:

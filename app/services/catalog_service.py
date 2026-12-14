@@ -163,7 +163,9 @@ async def list_works(
         order = (rank, func.length(Work.title_norm), Work.title_norm)
     rows = (
         await session.execute(
-            query.order_by(*order).offset((page - 1) * limit).limit(limit)
+            # Work.id last: works sharing a title (several «كتاب الصلاة») otherwise come in
+            # any order, so a page could repeat or skip one across page boundaries.
+            query.order_by(*order, Work.id).offset((page - 1) * limit).limit(limit)
         )
     ).all()
 
@@ -236,7 +238,7 @@ async def list_books(
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
     rows = (
         await session.execute(
-            query.order_by(Book.title_norm, Book.volume.nulls_first())
+            query.order_by(Book.title_norm, Book.volume.nulls_first(), Book.id)
             .offset((page - 1) * limit)
             .limit(limit)
         )
