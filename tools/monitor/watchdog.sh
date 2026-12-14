@@ -2,15 +2,16 @@
 # Server watchdog, run every minute by cron on the production VPS (see tools/monitor/README.md).
 #
 # Checks the API, the workbench, the website, the database, Qdrant, the embedder, disk and
-# memory. A check that fails 3 runs in a row (3 minutes) sends a push alert through ntfy, then
-# a reminder every hour while it stays down, and a "back up" message when it recovers.
+# memory, and whether the API is slow. A check that fails 3 runs in a row (3 minutes; the speed
+# check 5) sends a push alert through ntfy, then a reminder every hour while it stays down, and a
+# "back up" message when it recovers.
 # The API and the workbench are restarted when they stop answering (at most once per 15 min);
 # a database outage is only reported -- restarting the API would not fix it.
 #
 # The ntfy topic lives in /root/monitor/topic (root-only), never in this repository.
 
 set -u
-DIR=/root/monitor
+DIR=${MONITOR_DIR:-/root/monitor}
 STATE=$DIR/state
 TOPIC=$(cat "$DIR/topic" 2>/dev/null)
 mkdir -p "$STATE"
@@ -18,6 +19,8 @@ mkdir -p "$STATE"
 API_APP=jxrrpybwb0mijjrq8qd1j7fs
 WORKBENCH_APP=llcjpdqrnpmidnlwkxbvkimq
 FAILS_BEFORE_ALERT=3
+SLOW_SECONDS=2     # the API counts as slow when its typical (median) answer takes longer
+SLOW_MINUTES=5     # ... for this many minutes in a row
 REMIND_EVERY=3600
 RESTART_GAP=900
 
@@ -27,14 +30,15 @@ notify() {  # title, message, priority
        -d "$2" "https://ntfy.sh/$TOPIC" > /dev/null || true
 }
 
-# record(name, ok, detail): count failures, alert at the threshold, remind hourly, report recovery
+# record(name, ok, detail [, fails before alert [, word]]): count failures, alert at the
+# threshold, remind hourly, report recovery
 record() {
-  local name=$1 ok=$2 detail=$3 f="$STATE/$1" now count last
+  local name=$1 ok=$2 detail=$3 limit=${4:-$FAILS_BEFORE_ALERT} word=${5:-DOWN} f="$STATE/$1" now count last
   now=$(date +%s)
   if [ "$ok" = 1 ]; then
     if [ -f "$f" ]; then
       read -r count last < "$f"
-      [ "$count" -ge "$FAILS_BEFORE_ALERT" ] && notify "Thaqalayn: $name is back" "$name works again." low
+      [ "$count" -ge "$limit" ] && notify "Thaqalayn: $name is back" "$name works normally again." low
       rm -f "$f"
     fi
     return 0
@@ -42,8 +46,8 @@ record() {
   count=0; last=0
   [ -f "$f" ] && read -r count last < "$f"
   count=$((count + 1))
-  if [ "$count" -eq "$FAILS_BEFORE_ALERT" ] || { [ "$count" -gt "$FAILS_BEFORE_ALERT" ] && [ $((now - last)) -ge $REMIND_EVERY ]; }; then
-    notify "Thaqalayn: $name is DOWN" "$detail (failing for $count min)" high
+  if [ "$count" -eq "$limit" ] || { [ "$count" -gt "$limit" ] && [ $((now - last)) -ge $REMIND_EVERY ]; }; then
+    notify "Thaqalayn: $name is $word" "$detail (for $count min)" high
     last=$now
   fi
   echo "$count $last" > "$f"
@@ -85,6 +89,22 @@ else
          n=$(awk '{print $1}' "$STATE/api" 2>/dev/null || echo 0)
          [ "${n:-0}" -ge "$FAILS_BEFORE_ALERT" ] && restart_if_due "$c" api ;;
   esac
+fi
+
+# the API's speed: 5 real requests (random pages, works, contents, catalogue lists from
+# sample_paths.txt) through the proxy on this server; slow when their median is over 2 s.
+# Only judged while the API is up, so an outage does not also report "slow".
+if [ -s "$DIR/sample_paths.txt" ] && [ ! -f "$STATE/api" ]; then
+  med=$(shuf -n 5 "$DIR/sample_paths.txt" | while read -r _ path; do
+          curl -s -o /dev/null -m 30 -w '%{time_total}\n' \
+               --resolve api.thaqalaynlibrary.com:443:127.0.0.1 "https://api.thaqalaynlibrary.com$path" \
+            || true
+        done | sort -n | sed -n 3p)
+  if awk -v t="${med:-30}" -v max=$SLOW_SECONDS 'BEGIN { exit !(t <= max) }'; then
+    record api-speed 1 ""
+  else
+    record api-speed 0 "the API is slow: a typical request takes ${med:-30} s" $SLOW_MINUTES SLOW
+  fi
 fi
 
 # the workbench (convert.*)

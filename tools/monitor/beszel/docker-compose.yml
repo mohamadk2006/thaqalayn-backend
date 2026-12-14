@@ -1,0 +1,52 @@
+# Beszel: a light server dashboard (CPU, memory, disk, network, each Docker container), with
+# history. Runs on the production VPS from /root/beszel, outside Coolify, and is served at
+# https://monitor.thaqalaynlibrary.com through Coolify's proxy (Traefik).
+#
+# The agent reports over a Unix socket shared with the hub, so it opens no network port.
+# KEY is the hub's public key (Beszel shows it under "Add system"; it is not a secret), kept in
+# /root/beszel/.env as BESZEL_KEY.
+#
+#   cd /root/beszel && docker compose up -d
+
+services:
+  beszel:
+    image: henrygd/beszel:0.21.2
+    container_name: beszel
+    restart: unless-stopped
+    environment:
+      APP_URL: https://monitor.thaqalaynlibrary.com
+    volumes:
+      - ./beszel_data:/beszel_data
+      - ./beszel_socket:/beszel_socket
+    networks: [coolify]
+    mem_limit: 256m
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: coolify
+      traefik.http.routers.beszel-http.rule: Host(`monitor.thaqalaynlibrary.com`)
+      traefik.http.routers.beszel-http.entrypoints: http
+      traefik.http.routers.beszel-http.middlewares: beszel-https
+      traefik.http.middlewares.beszel-https.redirectscheme.scheme: https
+      traefik.http.routers.beszel.rule: Host(`monitor.thaqalaynlibrary.com`)
+      traefik.http.routers.beszel.entrypoints: https
+      traefik.http.routers.beszel.tls: "true"
+      traefik.http.routers.beszel.tls.certresolver: letsencrypt
+      traefik.http.services.beszel.loadbalancer.server.port: "8090"
+
+  beszel-agent:
+    image: henrygd/beszel-agent:0.21.2
+    container_name: beszel-agent
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: 128m
+    volumes:
+      - ./beszel_agent_data:/var/lib/beszel-agent
+      - ./beszel_socket:/beszel_socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      KEY: ${BESZEL_KEY:-}
+
+networks:
+  coolify:
+    external: true
