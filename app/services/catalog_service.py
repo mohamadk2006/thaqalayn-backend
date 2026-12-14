@@ -8,7 +8,7 @@ cache, or moving search to a different engine) without router changes.
 
 from __future__ import annotations
 
-from sqlalchemy import Select, and_, case, func, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -122,28 +122,11 @@ async def list_works(
     nothing a client could download. `q` searches titles and author names; results then
     come best match first (the exact title, a title starting with the query, every word
     in the title, then the rest), alphabetically within each."""
-    published = Book.is_published.is_(True)
-
-    # Aggregate first, in its own subquery, then join Work back onto the aggregated
-    # result: mixing joinedload's extra SELECT columns into a query that also has
-    # GROUP BY forces those columns into the GROUP BY too, which PostgreSQL rejects for
-    # anything not functionally dependent on the primary key. Aggregating separately
-    # sidesteps that entirely, and lets Work.author still be eager-loaded normally on
-    # the (now ungrouped) outer query.
-    agg: Select = (
-        select(
-            Book.work_id.label("work_id"),
-            func.count(Book.id).label("volume_count"),
-            func.coalesce(func.sum(Book.content_bytes), 0).label("total_bytes"),
-        )
-        .where(published)
-        .group_by(Book.work_id)
-        .subquery()
-    )
-
+    # works.volume_count / total_content_bytes count only published volumes and are kept
+    # current by a trigger on books, so no per-request aggregation over every book.
     query = (
-        select(Work, agg.c.volume_count, agg.c.total_bytes)
-        .join(agg, agg.c.work_id == Work.id)
+        select(Work, Work.volume_count, Work.total_content_bytes)
+        .where(Work.volume_count > 0)
         .options(*_work_load_options())
     )
     if subject_id:

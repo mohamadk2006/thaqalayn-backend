@@ -241,3 +241,39 @@ class TestCascades:
         await session.flush()
         await session.refresh(page)
         assert page.section_id is None
+
+
+async def _work_stats(session, work_id: int) -> tuple[int, int]:
+    row = (await session.execute(
+        text("SELECT volume_count, total_content_bytes FROM works WHERE id = :w"), {"w": work_id}
+    )).one()
+    return row.volume_count, row.total_content_bytes
+
+
+@pytest.mark.asyncio
+async def test_work_volume_stats_follow_its_published_books(session):
+    """works.volume_count / total_content_bytes are kept by a trigger on books (the
+    catalogue list reads them): published volumes only, and their summed size."""
+    a = await _make_book(session, book_id=900001, volume=1)
+    work_id = a.work_id
+    b = await _make_book(session, book_id=900002, volume=2)
+    await session.execute(text("UPDATE books SET content_bytes = 100 WHERE id = 900001"))
+    await session.execute(text("UPDATE books SET content_bytes = 50 WHERE id = 900002"))
+    assert await _work_stats(session, work_id) == (2, 150)
+
+    await session.execute(text("UPDATE books SET is_published = false WHERE id = 900002"))
+    assert await _work_stats(session, work_id) == (1, 100)
+
+    other = Work(title="آخر", title_norm="اخر", author_id=a.author_id)
+    session.add(other)
+    await session.flush()
+    assert await _work_stats(session, other.id) == (0, 0)  # no volumes yet
+    await session.execute(
+        text("UPDATE books SET work_id = :o WHERE id = 900001"), {"o": other.id}
+    )
+    assert await _work_stats(session, work_id) == (0, 0)
+    assert await _work_stats(session, other.id) == (1, 100)
+
+    await session.execute(text("DELETE FROM books WHERE id = :b"), {"b": b.id})
+    await session.execute(text("DELETE FROM books WHERE id = 900001"))
+    assert await _work_stats(session, other.id) == (0, 0)

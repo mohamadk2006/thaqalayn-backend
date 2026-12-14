@@ -10,7 +10,12 @@ Disposing between tests keeps the production caching behaviour intact while givi
 test a clean engine bound to its own loop.
 """
 
+import os
+
 import pytest
+
+# Tests change the catalogue and read it back at once: no reuse of earlier answers.
+os.environ.setdefault("CATALOG_CACHE_SECONDS", "0")
 
 from app.db import dispose_engine
 

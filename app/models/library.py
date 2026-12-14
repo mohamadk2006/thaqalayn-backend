@@ -220,8 +220,10 @@ class Work(Base):
     author_id: Mapped[int | None] = mapped_column(ForeignKey("authors.id"))
     language_code: Mapped[str | None] = mapped_column(ForeignKey("languages.code"))
 
+    # Published volumes and their total size, kept up to date by a trigger on books
+    # (migration b7c3e9a2d5f1); the catalogue list reads them instead of summing books.
     volume_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=1, server_default="1"
+        Integer, nullable=False, default=0, server_default="0"
     )
     total_content_bytes: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default="0"

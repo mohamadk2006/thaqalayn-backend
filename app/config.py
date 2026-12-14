@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     chat_passages: int = 8  # passages sent to Gemini with the question
     # Before the search, a cheap model turns the user's message into search texts written
     # the way the books would say it (CHAT_REWRITE=false: search the message as typed).
+    # Seconds a catalogue answer (works list, work details) is reused before asking the
+    # database again (CATALOG_CACHE_SECONDS; 0 turns the cache off).
+    catalog_cache_seconds: float = 60
     chat_keep_warm: bool = True  # a search every 90 s, so the first question is not the slow one
     chat_rewrite: bool = True
     gemini_rewrite_model: str = "gemini-3.5-flash-lite"
