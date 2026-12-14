@@ -1,0 +1,44 @@
+# Outside uptime check: GitHub's servers call the site and the API every 5 minutes and send a
+# push alert through ntfy when one does not answer -- this works even when the whole VPS is down,
+# which the watchdog on the server itself (tools/monitor/watchdog.sh) cannot report.
+#
+# Needs the repository secret NTFY_TOPIC (the same topic as /root/monitor/topic on the server).
+# GitHub may start a scheduled run a few minutes late; it is a backstop, not a stopwatch.
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the site and the API
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          failed=""
+          for url in https://api.thaqalaynlibrary.com/api/health https://thaqalaynlibrary.com/; do
+            ok=0
+            for attempt in 1 2 3; do
+              code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$url" || echo 000)
+              if [ "$code" = 200 ]; then ok=1; break; fi
+              sleep 20
+            done
+            [ $ok = 1 ] || failed="$failed $url (HTTP $code)"
+          done
+          if [ -n "$failed" ]; then
+            echo "down:$failed"
+            if [ -n "$NTFY_TOPIC" ]; then
+              curl -s -m 15 -H "Title: Thaqalayn is DOWN (outside check)" -H "Priority: high" \
+                   -H "Tags: rotating_light" -d "Not answering from outside:$failed" \
+                   "https://ntfy.sh/$NTFY_TOPIC" > /dev/null
+            fi
+            exit 1
+          fi
+          echo "all up"
