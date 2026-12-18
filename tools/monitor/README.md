@@ -27,3 +27,26 @@ with history. Hub and agent use about 16 MB of memory together. The compose file
 `beszel/docker-compose.yml`, run from `/root/beszel` on the server (outside Coolify):
 `cd /root/beszel && docker compose up -d`. The agent talks to the hub over a Unix socket
 (`/beszel_socket/beszel.sock`, the "host" of the system in Beszel) and opens no port.
+
+## Request statistics (GoAccess)
+
+https://stats.thaqalaynlibrary.com (login `admin`, password set by the owner) shows live
+requests per second, top pages, bots and AI crawlers, status codes and response times, from
+the proxy's access log. Files in `goaccess/`; runs from `/root/goaccess` on the server.
+
+- **Access log:** turned on in Coolify (Servers > localhost > Proxy) with these lines in the
+  proxy's `command:` list. Keep them when Coolify's proxy configuration is reset:
+  ```
+  - '--accesslog=true'
+  - '--accesslog.format=json'
+  - '--accesslog.filepath=/traefik/access/access.log'
+  - '--accesslog.fields.headers.names.User-Agent=keep'
+  - '--accesslog.fields.headers.names.Referer=keep'
+  ```
+  The file is `/data/coolify/proxy/access/access.log` on the server, rotated daily and kept
+  14 days by `/etc/logrotate.d/traefik-access` (`goaccess/logrotate.conf`).
+- **Login:** `/data/coolify/proxy/stats.htpasswd`, made with
+  `htpasswd -nB admin | ssh root@<server> 'cat > /data/coolify/proxy/stats.htpasswd'`.
+- **History:** GoAccess keeps 30 days in `/root/goaccess/data`.
+- **Visitors:** the website is behind Cloudflare, so its visitors show Cloudflare's addresses;
+  page and bot counts are right, unique-visitor counts for the website are not.

@@ -1,0 +1,74 @@
+# GoAccess: live request statistics (requests per second, top pages, bots, errors, response
+# times) from the proxy's access log, at https://stats.thaqalaynlibrary.com behind a login.
+# Runs on the production VPS from /root/goaccess, outside Coolify:
+#
+#   cd /root/goaccess && docker compose up -d
+#
+# Needs, on the server:
+# - Traefik's JSON access log at /data/coolify/proxy/access/access.log (set in Coolify:
+#   Servers > localhost > Proxy, see ../README.md), rotated by logrotate.conf.
+# - /data/coolify/proxy/stats.htpasswd: the login (htpasswd -nB), read by Traefik as
+#   /traefik/stats.htpasswd. Never committed.
+
+services:
+  goaccess:
+    image: allinurl/goaccess:1.13.1
+    container_name: goaccess
+    restart: unless-stopped
+    networks: [coolify]
+    mem_limit: 384m
+    volumes:
+      - /data/coolify/proxy/access:/logs:ro
+      - ./report:/report
+      - ./data:/data
+    command:
+      - /logs/access.log
+      - '--log-format={"ClientHost":"%h","time":"%x","RequestMethod":"%m","RequestPath":"%U","RequestProtocol":"%H","DownstreamStatus":"%s","DownstreamContentSize":"%b","Duration":"%n","RequestHost":"%v","request_User-Agent":"%u","request_Referer":"%R"}'
+      - --datetime-format=%Y-%m-%dT%H:%M:%SZ
+      - --real-time-html
+      - --output=/report/index.html
+      - --ws-url=wss://stats.thaqalaynlibrary.com:443/ws
+      - --port=7890
+      - --persist
+      - --restore
+      - --db-path=/data
+      - --keep-last=30
+      - --html-report-title=Thaqalayn requests
+      - --tz=Asia/Beirut
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: coolify
+      traefik.http.routers.stats-ws.rule: Host(`stats.thaqalaynlibrary.com`) && PathPrefix(`/ws`)
+      traefik.http.routers.stats-ws.entrypoints: https
+      traefik.http.routers.stats-ws.tls: "true"
+      traefik.http.routers.stats-ws.tls.certresolver: letsencrypt
+      traefik.http.routers.stats-ws.middlewares: stats-auth
+      traefik.http.routers.stats-ws.service: stats-ws
+      traefik.http.services.stats-ws.loadbalancer.server.port: "7890"
+
+  report:
+    image: nginx:stable-alpine
+    container_name: goaccess-report
+    restart: unless-stopped
+    networks: [coolify]
+    mem_limit: 64m
+    volumes:
+      - ./report:/usr/share/nginx/html:ro
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: coolify
+      traefik.http.middlewares.stats-auth.basicauth.usersfile: /traefik/stats.htpasswd
+      traefik.http.middlewares.stats-https.redirectscheme.scheme: https
+      traefik.http.routers.stats-http.rule: Host(`stats.thaqalaynlibrary.com`)
+      traefik.http.routers.stats-http.entrypoints: http
+      traefik.http.routers.stats-http.middlewares: stats-https
+      traefik.http.routers.stats.rule: Host(`stats.thaqalaynlibrary.com`)
+      traefik.http.routers.stats.entrypoints: https
+      traefik.http.routers.stats.tls: "true"
+      traefik.http.routers.stats.tls.certresolver: letsencrypt
+      traefik.http.routers.stats.middlewares: stats-auth
+      traefik.http.services.stats.loadbalancer.server.port: "80"
+
+networks:
+  coolify:
+    external: true
