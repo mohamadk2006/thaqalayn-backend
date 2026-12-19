@@ -438,3 +438,29 @@ def test_iso_times_are_utc_with_milliseconds():
     from app.services.auth_service import iso
 
     assert iso(dt.datetime(2026, 10, 22, 9, 0, tzinfo=dt.UTC)) == "2026-10-22T09:00:00.000Z"
+
+
+async def test_daily_email_limit_for_everyone(mail):
+    await _clean()
+    async with get_sessionmaker()() as s:
+        today = await s.scalar(
+            text(
+                "SELECT count(*) FROM email_codes WHERE created_at >= "
+                "date_trunc('day', now() AT TIME ZONE 'utc') AT TIME ZONE 'utc'"
+            )
+        )
+    app = create_app()
+    settings = Settings(auth_code_pepper="test-pepper", auth_daily_email_limit=today + 2)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            for n in range(2):  # different emails and addresses: only the overall cap applies
+                c.headers["X-Forwarded-For"] = f"203.0.113.{200 + n}"
+                assert (await start(c, f"cap{n}@test.invalid")).status_code == 202
+            c.headers["X-Forwarded-For"] = "203.0.113.210"
+            r = await start(c, "cap2@test.invalid")
+        assert r.status_code == 429 and r.json()["code"] == "rate_limited"
+        assert 1 <= int(r.headers["retry-after"]) <= 86_401
+        assert len(mail.sent) == 2
+    finally:
+        await _clean()

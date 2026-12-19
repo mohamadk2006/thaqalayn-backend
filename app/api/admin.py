@@ -23,7 +23,7 @@ from pathlib import Path
 
 import docx
 from docx.oxml.ns import qn
-from fastapi import APIRouter, Depends, Form, UploadFile
+from fastapi import APIRouter, Depends, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from starlette.exceptions import HTTPException
@@ -33,23 +33,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.books import _resolve_under_root
 from app.config import get_settings
 from app.db import get_session
-from app.services import drafts
+from app.services import admin_guard, drafts
 from app.services.arabic import normalize
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 _security = HTTPBasic()
 
 _PAGE_SIZE = 50
+MAX_UPLOAD_BYTES = 150 * 1024 * 1024  # the biggest book file the panel accepts
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    """The uploaded file, refused (413) when it is bigger than MAX_UPLOAD_BYTES."""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="الملف أكبر من المسموح (150 ميغابايت)")
+    return data
 # Real Shamela IDs top out in the 19,000s; manually-added books start well clear of that
 # range so they can never collide with a future real import.
 _MANUAL_ID_FLOOR = 900_000
 
 
-def _require_admin(credentials: HTTPBasicCredentials = Depends(_security)) -> None:
+_logins = admin_guard.LoginGuard()
+
+
+def _require_admin(
+    request: Request, credentials: HTTPBasicCredentials = Depends(_security)
+) -> None:
+    admin_guard.check_same_origin(request)
+    ip = admin_guard.client_ip(request)
+    _logins.check(ip)
     settings = get_settings()
     user_ok = secrets.compare_digest(credentials.username, settings.admin_username)
     pass_ok = secrets.compare_digest(credentials.password, settings.admin_password)
     if not (user_ok and pass_ok):
+        _logins.failed(ip)
         raise HTTPException(
             status_code=401, detail="Invalid credentials",
             headers={"WWW-Authenticate": "Basic"},
@@ -1041,7 +1059,7 @@ async def new_book_docx(
     resolved_id = int(book_id) if book_id.strip().isdigit() else await _next_manual_id(session)
 
     try:
-        body_lines = _docx_body_lines(await file.read())
+        body_lines = _docx_body_lines(await _read_upload(file))
     except Exception as exc:  # python-docx raises plain Exception/PackageNotFoundError
         return RedirectResponse(
             f"/admin/books/new?err=تعذّرت قراءة ملف Word (تأكد أنه .docx وليس .doc القديم): {exc}",
@@ -1182,7 +1200,7 @@ async def new_book_upload(
     tmp_dir = settings.books_root.parent / "_admin_uploads"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     source_path = tmp_dir / f"{resolved_id}.abx"
-    source_path.write_bytes(await file.read())
+    source_path.write_bytes(await _read_upload(file))
 
     importer = _importer()
     try:
@@ -1219,7 +1237,7 @@ async def new_book_json(
     work's own title/author/death label so it can never split off into a new work."""
     back = f"/admin/works/{work_id}" if work_id.strip().isdigit() else "/admin/books/new"
     try:
-        content = json.loads((await file.read()).decode("utf-8-sig"))
+        content = json.loads((await _read_upload(file)).decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return RedirectResponse(f"{back}?err=الملف ليس JSON صالحاً: {exc}", status_code=303)
     new_book, new_work, error = await _import_book_json(

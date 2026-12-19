@@ -22,12 +22,21 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.services import drafts
+from app.services import admin_guard, drafts
 from workbench import conversion
 
 log = logging.getLogger("workbench")
@@ -62,7 +71,15 @@ def root() -> Path:
 _security = HTTPBasic(realm="Thaqalayn workbench")
 
 
-def current_user(credentials: HTTPBasicCredentials = Depends(_security)) -> str:
+_logins = admin_guard.LoginGuard()
+
+
+def current_user(
+    request: Request, credentials: HTTPBasicCredentials = Depends(_security)
+) -> str:
+    admin_guard.check_same_origin(request)
+    ip = admin_guard.client_ip(request)
+    _logins.check(ip)
     users = {}
     for pair in get_settings().workbench_users.split(","):
         name, _, password = pair.strip().partition(":")
@@ -70,6 +87,7 @@ def current_user(credentials: HTTPBasicCredentials = Depends(_security)) -> str:
             users[name] = password
     expected = users.get(credentials.username)
     if expected is None or not secrets.compare_digest(credentials.password, expected):
+        _logins.failed(ip)
         raise HTTPException(401, "Invalid credentials", headers={"WWW-Authenticate": "Basic"})
     return credentials.username
 

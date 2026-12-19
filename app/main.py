@@ -125,6 +125,9 @@ class _HideSearchText(logging.Filter):
         return True
 
 
+_NO_DOCS = {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
 def create_app() -> FastAPI:
     access_log = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, _HideSearchText) for f in access_log.filters):
@@ -134,6 +137,7 @@ def create_app() -> FastAPI:
         version=__version__,
         description="Catalog, download, and Arabic full-text search for the Thaqalayn library.",
         lifespan=lifespan,
+        **({} if get_settings().api_docs else _NO_DOCS),
     )
     # Gzip transport for responses over 1KB — book downloads are the target (Arabic
     # text compresses 70-80%+), but this also shrinks large catalog/search pages for

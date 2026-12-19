@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import hmac
+import logging
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ from app.api.errors import ApiError
 from app.config import Settings
 from app.models.account import AuthSession, EmailCode, UsedRefreshToken, User, VerifyCall
 from app.services import email_sender
+
+logger = logging.getLogger(__name__)
 
 CODE_TTL = dt.timedelta(minutes=10)
 MAX_WRONG_TRIES = 5
@@ -144,6 +147,18 @@ async def start(
         if count >= cap:
             raise ApiError(
                 429, "rate_limited", retry_after=_retry_after(oldest, dt.timedelta(hours=1))
+            )
+    if settings.auth_daily_email_limit:
+        # Everyone together: a flood from many addresses must not use up the email quota.
+        midnight = now().replace(hour=0, minute=0, second=0, microsecond=0)
+        sent_today = await session.scalar(
+            select(func.count()).select_from(EmailCode).where(EmailCode.created_at >= midnight)
+        )
+        if sent_today >= settings.auth_daily_email_limit:
+            logger.warning("daily sign-in email limit reached (%d)", sent_today)
+            raise ApiError(
+                429, "rate_limited",
+                retry_after=_retry_after(midnight, dt.timedelta(days=1)),
             )
 
     code = f"{secrets.randbelow(10**6):06d}"
