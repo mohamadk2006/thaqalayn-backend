@@ -182,6 +182,7 @@ async def test_answer_with_sources_usage_and_log(app, logged, monkeypatch):
         "n": 1,
         "bookId": "4407",
         "title": "الصحيفة السجادية",
+        "author": None,  # book 4407 is not in the test catalogue
         "volume": "1",
         "page": "48",
         "sequence": 52,
@@ -1069,3 +1070,48 @@ async def test_a_streamed_answer_queues_a_push_but_a_failure_does_not(
     monkeypatch.setattr(chat_service, "_stream_lines", fake_stream(busy, busy, busy)[0])
     assert sse_events((await _stream(app, "سؤال")).text)[-1][0] == "error"
     assert pushes == []
+
+
+def test_a_passage_is_labelled_with_its_author():
+    passage = {"bookId": "11", "title": "منتهى الدراية", "author": "محمد جعفر الجزائري", "volume": "1",
+               "page": "358", "text": "ثمرة بحث المشتق"}
+    contents = chat_service.build_contents("ما ثمرة المشتق؟", [passage])
+    assert "[1] (منتهى الدراية — محمد جعفر الجزائري، ج1، ص358)" in contents
+    no_author = {k: v for k, v in passage.items() if k != "author"}
+    assert "[1] (منتهى الدراية، ج1، ص358)" in chat_service.build_contents("س", [no_author])
+
+
+async def test_the_passages_get_their_books_authors(monkeypatch):
+    class Rows:
+        def all(self):
+            return [(11, "الآخوند الخراساني")]
+
+    class Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, query):
+            return Rows()
+
+    import app.db
+
+    monkeypatch.setattr(app.db, "get_sessionmaker", lambda: Session)
+    passages = [{"bookId": "11", "title": "كفاية الأصول"}, {"bookId": "12", "title": "x"}]
+    await chat_service.add_authors(passages)
+    assert passages[0]["author"] == "الآخوند الخراساني"
+    assert "author" not in passages[1]
+
+
+async def test_the_answer_is_given_when_the_authors_cannot_be_looked_up(monkeypatch):
+    import app.db
+
+    def broken():
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(app.db, "get_sessionmaker", broken)
+    passages = [{"bookId": "11", "title": "كفاية الأصول"}]
+    await chat_service.add_authors(passages)  # no exception
+    assert "author" not in passages[0]

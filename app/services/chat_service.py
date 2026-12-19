@@ -29,6 +29,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -58,6 +59,10 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
   وأعد صياغتها بلغة سهلة. لا تكتفِ بسرد ما فيها ولا تنقلها نقلاً حرفياً طويلاً.
 - بعد كل معلومة أخذتها من مقطع اذكر رقمه بين معقوفين، مثل [1] أو [2][4].
 - إذا اختلفت المقاطع أو الأقوال فاذكر الاختلاف ونسب كل قول إلى كتابه.
+- لا تذكر رقم مقطع إلا لما يقوله ذلك المقطع فعلاً. وإذا خالف مقطعٌ ما تقرّره أو اعترض عليه
+  فاذكر ذلك صراحة، ولا تستشهد به على خلاف ما فيه.
+- مع كل مقطع اسم كتابه ومؤلفه: انسب القول إلى مؤلف المقطع الذي ورد فيه. فإذا كان المقطع
+  من شرحٍ لكتاب أو تعليقٍ عليه فالقول للشارح لا لصاحب الكتاب المشروح، إلا إذا نقله الشارح عنه.
 - انقل الآيات والأحاديث وأقوال الأئمة كما وردت في المقاطع دون تغيير، ولا تنسب إلى إمام
   أو عالم أو كتاب قولاً غير موجود في المقاطع.
 
@@ -188,6 +193,8 @@ def _post(url: str, body: dict, headers: dict, timeout: float) -> tuple[int, dic
 
 def _where(p: dict) -> str:
     where = p.get("title") or ""
+    if p.get("author"):
+        where += f" — {p['author']}"
     if p.get("volume"):
         where += f"، ج{p['volume']}"
     if p.get("page"):
@@ -807,6 +814,32 @@ def _generate(
 # ── the whole chat ──────────────────────────────────────────────────────────────────
 
 
+async def add_authors(passages: list[dict]) -> None:
+    """Each passage gets its book's author name ("author"), so the reranker and the answer
+    model see who wrote it: titles are shared («كتاب الطهارة»), and a commentary's words are
+    its commentator's, not the commented book's author's. The search index has no author
+    names; one query here. A failure only leaves the names out."""
+    from app.db import get_sessionmaker
+    from app.models.library import Author, Book
+
+    ids = {int(p["bookId"]) for p in passages if str(p.get("bookId", "")).isdigit()}
+    if not ids:
+        return
+    try:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(
+                select(Book.id, Author.name).join(Author, Book.author_id == Author.id)
+                .where(Book.id.in_(ids))
+            )
+            names = {str(book_id): name for book_id, name in rows.all()}
+    except Exception:  # noqa: BLE001 -- the answer can still be given without them
+        logging.getLogger(__name__).warning("could not look up the passages' authors", exc_info=True)
+        return
+    for p in passages:
+        if name := names.get(str(p.get("bookId"))):
+            p["author"] = name
+
+
 def _ms(t: float) -> int:
     return round((time.monotonic() - t) * 1000)
 
@@ -882,6 +915,7 @@ async def _ask(
     if result.words:
         timings["wordMs"] = result.words["ms"]
     candidates = drop_front_matter(merge_candidates(found, worded), question)
+    await add_authors(candidates)
     say("search", "done", candidates=len(candidates), byWords=len(worded))
     if not candidates:
         result.status = "no_results"

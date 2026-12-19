@@ -130,6 +130,7 @@ def source_list(result) -> list[ChatSource]:
             n=n,
             bookId=str(p["bookId"]),
             title=p.get("title") or "",
+            author=p.get("author"),
             volume=str(p["volume"]) if p.get("volume") not in (None, "") else None,
             page=str(p["page"]) if p.get("page") is not None else None,
             sequence=p["sequence"],

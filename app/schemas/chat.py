@@ -18,6 +18,7 @@ class ChatSource(BaseModel):
     n: int  # the number the answer cites it by: [n]
     bookId: str
     title: str
+    author: str | None = None  # the book's author, as the catalogue names them
     volume: str | None = None  # as the book's metadata gives it
     page: str | None = None  # the printed page label
     sequence: int  # the page's position in the book: GET /api/books/{bookId}/pages/{sequence}
