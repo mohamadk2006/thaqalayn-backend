@@ -58,7 +58,9 @@ QUIET = (22, 8)  # no non-chat push from 22:00 to 08:00 on the user's own clock
 DAILY_CAP = 3  # non-chat pushes a day per user
 MAX_BOOK_IDS = 20000
 PERMISSIONS = ("notDetermined", "denied", "authorized", "provisional")
-IN_FLIGHT = 20
+LEASE = dt.timedelta(minutes=10)  # a claimed row waits this long before another pass may take it
+STALE = dt.timedelta(days=1)  # Apple drops a push after a day too (apns-expiration)
+SEND_TIMEOUT = 20  # seconds for one request to Apple, whatever httpx's own timeout does
 KEEP_DAYS = 7  # sent and skipped rows of the queue
 
 # ── what a notification says ────────────────────────────────────────────────────────
@@ -178,11 +180,14 @@ class APNs:
         if note.collapse_id:
             headers["apns-collapse-id"] = note.collapse_id[:64]
         try:
-            r = await self.client().post(
-                url, headers=headers, content=json.dumps(self.payload(note))
+            r = await asyncio.wait_for(
+                self.client().post(url, headers=headers, content=json.dumps(self.payload(note))),
+                SEND_TIMEOUT,
             )
         except httpx.HTTPError as exc:
             return Outcome("retry", type(exc).__name__)
+        except TimeoutError:
+            return Outcome("retry", "timeout")
         if r.status_code == 200:
             return Outcome("ok")
         try:
@@ -433,7 +438,13 @@ async def chat_answer_ready(
 
 
 async def run_once(sessionmaker: async_sessionmaker[AsyncSession], sender: APNs) -> int:
-    """Sends what is due. Returns how many queue rows were handled."""
+    """Sends what is due. Returns how many queue rows were handled.
+
+    No transaction stays open while Apple answers: an open one holds back the catalog feed's
+    horizon (catalog_service: changes after the oldest running transaction are not served), so
+    a hung send once froze the feed for hours. The due rows are claimed with a lease (send_after
+    moved LEASE ahead, committed at once) and each is then handled in its own short
+    transactions, the sends in between; a pass that dies leaves its rows to the next one."""
     async with sessionmaker() as session:
         rows = (
             (
@@ -450,67 +461,72 @@ async def run_once(sessionmaker: async_sessionmaker[AsyncSession], sender: APNs)
         )
         if not rows:
             return 0
+        now = dt.datetime.now(dt.UTC)
         if not sender.configured:
             for row in rows:
                 row.status, row.error = "skipped", "push is not configured"
-            await session.commit()
-            return len(rows)
-        gate = asyncio.Semaphore(IN_FLIGHT)
-
-        async def deliver(row: PushOutbox) -> None:
-            devices = await _devices(session, row.user_id)
-            if devices and row.kind != "chat_answer":  # chat answers are not held back
-                now = dt.datetime.now(dt.UTC)
-                later = next_allowed(now, devices[0].timezone)
-                if later is None and (
-                    await session.scalar(
-                        select(func.count())
-                        .select_from(PushOutbox)
-                        .where(
-                            PushOutbox.user_id == row.user_id,
-                            PushOutbox.kind != "chat_answer",
-                            PushOutbox.status == "sent",
-                            PushOutbox.sent_at > now - dt.timedelta(days=1),
-                        )
-                    )
-                    >= DAILY_CAP
-                ):
-                    later = now + dt.timedelta(hours=6)
-                if later is not None:  # quiet hours, or enough for today: try again later
-                    row.send_after = later
-                    return
-            note = Notification(row.title, row.body, row.data or {}, row.collapse_id, row.kind)
-
-            async def one(device: PushDevice) -> Outcome:
-                async with gate:
-                    return await sender.send(device, note)
-
-            outcomes = await asyncio.gather(*(one(d) for d in devices))
-            now = dt.datetime.now(dt.UTC)
-            for device, outcome in zip(devices, outcomes, strict=True):
-                if outcome.status == "ok":
-                    device.last_ok_at = now
-                elif outcome.status == "dead":
-                    device.disabled_at = now
-            statuses = {o.status for o in outcomes}
-            row.attempts += 1
-            if "ok" in statuses:
-                row.status, row.sent_at = "sent", now
-            elif not devices or statuses == {"dead"}:
-                row.status, row.error = "skipped", "no live device"
-            elif "retry" in statuses and row.attempts < MAX_ATTEMPTS:
-                row.send_after = now + dt.timedelta(seconds=BACKOFF[min(row.attempts - 1, 2)])
-                row.error = next(o.reason for o in outcomes if o.status == "retry")
-            else:
-                row.status = "failed"
-                row.error = next((o.reason for o in outcomes if o.reason), "failed")
-
-        # one session, so the rows are handled one after the other; the sends of a row's
-        # devices run together
         for row in rows:
-            await deliver(row)
+            if row.status == "pending" and row.created_at < now - STALE:
+                row.status, row.error = "skipped", "not sent within a day"
+            elif row.status == "pending":
+                row.send_after = now + LEASE
+        due = [row.id for row in rows if row.status == "pending"]
         await session.commit()
-        return len(rows)
+    for row_id in due:
+        async with sessionmaker() as session:
+            row = await session.get(PushOutbox, row_id)
+            if row is not None and row.status == "pending":
+                await _deliver(session, sender, row)
+    return len(rows)
+
+
+async def _deliver(session: AsyncSession, sender: APNs, row: PushOutbox) -> None:
+    devices = await _devices(session, row.user_id)
+    now = dt.datetime.now(dt.UTC)
+    if devices and row.kind != "chat_answer":  # chat answers are not held back
+        later = next_allowed(now, devices[0].timezone)
+        if later is None and (
+            await session.scalar(
+                select(func.count())
+                .select_from(PushOutbox)
+                .where(
+                    PushOutbox.user_id == row.user_id,
+                    PushOutbox.kind != "chat_answer",
+                    PushOutbox.status == "sent",
+                    PushOutbox.sent_at > now - dt.timedelta(days=1),
+                )
+            )
+            >= DAILY_CAP
+        ):
+            later = now + dt.timedelta(hours=6)
+        if later is not None:  # quiet hours, or enough for today: try again later
+            row.send_after = later
+            await session.commit()
+            return
+    note = Notification(row.title, row.body, row.data or {}, row.collapse_id, row.kind)
+    await session.commit()  # nothing held while Apple answers
+    # One device after another: several requests at once on a new HTTP/2 connection hang
+    # httpx for good (its timeout never fires), which is how the worker used to stop.
+    outcomes = [await sender.send(device, note) for device in devices]
+    now = dt.datetime.now(dt.UTC)
+    for device, outcome in zip(devices, outcomes, strict=True):
+        if outcome.status == "ok":
+            device.last_ok_at = now
+        elif outcome.status == "dead":
+            device.disabled_at = now
+    statuses = {o.status for o in outcomes}
+    row.attempts += 1
+    if "ok" in statuses:
+        row.status, row.sent_at = "sent", now
+    elif not devices or statuses == {"dead"}:
+        row.status, row.error = "skipped", "no live device"
+    elif "retry" in statuses and row.attempts < MAX_ATTEMPTS:
+        row.send_after = now + dt.timedelta(seconds=BACKOFF[min(row.attempts - 1, 2)])
+        row.error = next(o.reason for o in outcomes if o.status == "retry")
+    else:
+        row.status = "failed"
+        row.error = next((o.reason for o in outcomes if o.reason), "failed")
+    await session.commit()
 
 
 async def cleanup(session: AsyncSession) -> None:

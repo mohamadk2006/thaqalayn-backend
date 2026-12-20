@@ -2,6 +2,7 @@
 endpoints, the watch on books, and the new-books digest. APNs is faked with httpx's mock
 transport; the rest runs on a real database (rows removed afterwards)."""
 
+import asyncio
 import base64
 import datetime as dt
 import json
@@ -335,6 +336,79 @@ async def test_the_worker_sends_retries_with_a_backoff_and_drops_dead_tokens(use
         assert not await push_service.enqueue(
             s, a, "chat_answer", "chat_answer", data={}, dedupe_key="after"
         )
+
+
+async def test_no_transaction_is_open_while_apple_answers_and_devices_go_one_by_one(users):
+    """A send that hung inside the worker's transaction once froze the catalog feed (its
+    horizon is the oldest running transaction): the row must not be locked while sending,
+    and a user's devices are sent to one after another, never together."""
+    a, _ = users
+    async with get_sessionmaker()() as s:
+        await push_service.register_device(s, a, "dev-1", TOKEN_A)
+        await push_service.register_device(s, a, "dev-2", TOKEN_B)
+        await login(s, a, "dev-1")
+        await login(s, a, "dev-2")
+    await _queue(a, "two")
+    sm = get_sessionmaker()
+
+    class Watching:
+        configured = True
+
+        def __init__(self):
+            self.active = 0
+            self.most = 0
+            self.open_transactions = []
+
+        async def send(self, device, note):
+            self.active += 1
+            self.most = max(self.most, self.active)
+            async with sm() as s:
+                self.open_transactions.append(await s.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                    " AND state LIKE 'idle in transaction%' AND pid <> pg_backend_pid()")))
+                # the row is not held: another session may lock it at once
+                await s.execute(text(
+                    "SELECT id FROM push_outbox WHERE dedupe_key = 'two' FOR UPDATE NOWAIT"))
+                await s.rollback()
+            await asyncio.sleep(0.01)
+            self.active -= 1
+            return push_service.Outcome("ok")
+
+    sender = Watching()
+    assert await push_service.run_once(sm, sender) == 1
+    assert sender.most == 1 and len(sender.open_transactions) == 2
+    assert sender.open_transactions == [0, 0]
+    assert (await _row("two"))[0] == "sent"
+
+
+async def test_a_push_older_than_a_day_is_not_sent(users):
+    a, _ = users
+    async with get_sessionmaker()() as s:
+        await push_service.register_device(s, a, "dev-1", TOKEN_A)
+        await login(s, a, "dev-1")
+    await _queue(a, "old")
+    async with get_sessionmaker()() as s:
+        await s.execute(text(
+            "UPDATE push_outbox SET created_at = now() - interval '2 days'"
+            " WHERE dedupe_key = 'old'"))
+        await s.commit()
+    sender = FakeSender()
+    await push_service.run_once(get_sessionmaker(), sender)
+    assert sender.sent == []
+    assert (await _row("old"))[:3] == ("skipped", 0, "not sent within a day")
+
+
+async def test_a_send_that_never_answers_is_retried(monkeypatch):
+    class Silent:
+        async def post(self, *a, **k):
+            await asyncio.sleep(3600)
+
+    sender = push_service.APNs(Settings(), client=Silent())
+    monkeypatch.setattr(push_service, "SEND_TIMEOUT", 0.05)
+    monkeypatch.setattr(sender, "jwt", lambda: "token")
+    device = SimpleNamespace(environment="production", token="ab" * 32)
+    note = push_service.Notification("t", "b", {}, None, "chat_answer")
+    assert await sender.send(device, note) == push_service.Outcome("retry", "timeout")
 
 
 async def test_without_an_apns_key_the_queue_is_marked_skipped(users):
