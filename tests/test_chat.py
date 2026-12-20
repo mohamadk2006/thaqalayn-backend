@@ -270,12 +270,12 @@ async def test_a_busy_model_hands_over_to_the_next(app, logged, monkeypatch):
     monkeypatch.setattr(chat_service, "_post", post)
     r = await _ask(app, "سؤال")
     assert r.status_code == 200
-    assert tried == ["gemini-3.8-flash", "gemini-3.6-flash"]
-    assert r.json()["model"] == "gemini-3.6-flash"
+    assert tried == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+    assert r.json()["model"] == "gemini-3.5-flash-lite"
     attempts = logged[0]["result"].attempts
     assert [(a["model"], a["status"]) for a in attempts] == [
-        ("gemini-3.8-flash", 503),
-        ("gemini-3.6-flash", 200),
+        ("gemini-3.1-flash-lite", 503),
+        ("gemini-3.5-flash-lite", 200),
     ]
 
 
@@ -285,9 +285,10 @@ async def test_all_models_busy_is_429_with_every_attempt_logged(app, logged, mon
     r = await _ask(app, "سؤال")
     assert r.status_code == 429
     assert [a["model"] for a in logged[0]["result"].attempts] == [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
+        "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
     ]
 
 
@@ -374,6 +375,29 @@ async def test_a_failed_rewrite_searches_the_message_as_typed(rewriting_app, log
     assert r.status_code == 200 and r.json()["status"] == "ok" and r.json()["searchQueries"] == []
     assert next(b for u, b in calls if u.endswith("/embed"))["texts"] == ["ما فضل الصبر؟"]
     assert logged[0]["result"].rewrite["status"] == 503
+
+
+async def test_a_busy_rewrite_model_hands_over_to_the_other(rewriting_app, logged, monkeypatch):
+    post, _ = fake_post()
+    tried = []
+
+    def busy_first(url, body, headers, timeout):
+        if "generateContent" in url and is_rewrite(body):
+            tried.append(url.split("/models/")[1].split(":")[0])
+            return (429, "quota") if len(tried) == 1 else REWRITE_OK
+        return post(url, body, headers, timeout)
+
+    monkeypatch.setattr(chat_service, "_post", busy_first)
+    r = await _ask(rewriting_app, "اكتب لي مقالة عن فضل الصبر")
+    assert r.status_code == 200
+    assert tried == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert r.json()["searchQueries"] == ["فضل الصبر عن أبي عبد الله", "الصبر رأس الإيمان"]
+    rewrite = logged[0]["result"].rewrite
+    assert rewrite["model"] == "gemini-3.1-flash-lite"
+    assert rewrite["attempts"] == [
+        {"model": "gemini-3.5-flash-lite", "status": 429},
+        {"model": "gemini-3.1-flash-lite", "status": 200},
+    ]
 
 
 async def test_rewrite_that_is_not_json_is_ignored(rewriting_app, logged, monkeypatch):
@@ -518,7 +542,7 @@ def test_a_streamed_answer_stops_reading_once_it_loops(monkeypatch):
 
 async def test_the_whole_chat_with_word_search_and_rerank(monkeypatch, logged):
     app = create_app()
-    settings = Settings(gemini_api_key="g", qdrant_api_key="q")  # every step on
+    settings = Settings(gemini_api_key="g", qdrant_api_key="q", chat_rerank=True)  # every step on
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_session] = lambda: None
     word_hit = {**_passage(9, book="77"), "id": "w:77:9", "foundBy": "words", "score": 0.0}
@@ -631,7 +655,7 @@ async def test_asker_over_the_daily_limit_gets_429_without_a_gemini_call(
 
 async def test_everyone_over_the_daily_total_and_too_fast(app, logged, used, monkeypatch):
     monkeypatch.setattr(chat_service, "_post", fake_post()[0])
-    used.everyone = 150
+    used.everyone = 450
     assert (await _ask(app, "سؤال")).json()["code"] == "service_limit"
     used.everyone, used.minute = 0, 3
     r = await _ask(app, "سؤال")
@@ -791,7 +815,9 @@ async def test_stream_tells_each_step_then_gives_the_answer(app, logged, monkeyp
 
 async def test_stream_with_rewrite_and_rerank_reports_what_it_found(logged, monkeypatch):
     app = create_app()
-    settings = Settings(gemini_api_key="g", qdrant_api_key="q", chat_word_search=False)
+    settings = Settings(
+        gemini_api_key="g", qdrant_api_key="q", chat_word_search=False, chat_rerank=True
+    )
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_session] = lambda: None
     hits = [{**PASSAGE, "sequence": n, "text": f"مقطع {n}"} for n in (1, 2)]
@@ -822,7 +848,7 @@ async def test_stream_with_rewrite_and_rerank_reports_what_it_found(logged, monk
 async def test_stream_failure_is_an_error_event(app, logged, monkeypatch):
     monkeypatch.setattr(chat_service, "_post", fake_post()[0])
     busy = [chat_service.StreamError(429, "RESOURCE_EXHAUSTED")]
-    monkeypatch.setattr(chat_service, "_stream_lines", fake_stream(busy, busy, busy)[0])
+    monkeypatch.setattr(chat_service, "_stream_lines", fake_stream(busy, busy, busy, busy)[0])
     events = sse_events((await _stream(app, "سؤال")).text)
     name, data = events[-1]
     assert name == "error" and data["id"] == 1 and "مشغولة" in data["detail"]
@@ -833,8 +859,8 @@ async def test_stream_falls_back_to_the_next_model_before_any_text(app, logged, 
     stream, calls = fake_stream([chat_service.StreamError(503, "overloaded")], ANSWER_STREAM)
     monkeypatch.setattr(chat_service, "_stream_lines", stream)
     events = sse_events((await _stream(app, "سؤال")).text)
-    assert len(calls) == 2 and "gemini-3.8-flash" in calls[0] and "gemini-3.6-flash" in calls[1]
-    assert events[-1][0] == "done" and events[-1][1]["model"] == "gemini-3.6-flash"
+    assert len(calls) == 2 and "gemini-3.1-flash-lite" in calls[0] and "gemini-3.5-flash-lite" in calls[1]
+    assert events[-1][0] == "done" and events[-1][1]["model"] == "gemini-3.5-flash-lite"
 
 
 async def test_stream_that_breaks_after_text_is_an_error_not_a_second_model(
@@ -869,7 +895,7 @@ async def test_quota_without_asking(app, used):
         used.day = 10
         body = (await client.get("/api/chat/quota", headers=SIGNED_IN)).json()
         assert body["remaining"] == 0 and body["blocked"] == "daily_limit"
-        used.day, used.everyone = 0, 150
+        used.day, used.everyone = 0, 450
         assert (await client.get("/api/chat/quota", headers=SIGNED_IN)).json()[
             "blocked"
         ] == "service_limit"
@@ -1067,7 +1093,7 @@ async def test_a_streamed_answer_queues_a_push_but_a_failure_does_not(
     assert pushes == [("user-1", final["conversationId"], final["id"])]
     pushes.clear()
     busy = [chat_service.StreamError(429, "RESOURCE_EXHAUSTED")]
-    monkeypatch.setattr(chat_service, "_stream_lines", fake_stream(busy, busy, busy)[0])
+    monkeypatch.setattr(chat_service, "_stream_lines", fake_stream(busy, busy, busy, busy)[0])
     assert sse_events((await _stream(app, "سؤال")).text)[-1][0] == "error"
     assert pushes == []
 

@@ -2,14 +2,16 @@
 
     1. rewrite: a cheap model turns the message into up to 3 search texts worded like the
        books (it is told how the index is made: BGE-M3 over ~220-word passages) and up to 3
-       exact keywords; if it fails, the message is searched as typed,
+       exact keywords (on a second cheap model if the first is busy or over its quota);
+       if it fails, the message is searched as typed,
     2. two searches at once:
        * vectors -- the message and the texts embedded (the embedder container, BGE-M3, the
          model the library's vectors in Qdrant were made with) and searched in one batch,
        * words -- each keyword in the library's own full-text search (names, rare terms and
          the exact words of a narration, which vectors miss),
        their candidates merged by reciprocal rank,
-    3. rerank: the cheap model reads the candidates and picks the passages that answer,
+    3. rerank (CHAT_RERANK, off by default to save a request): the cheap model reads the
+       candidates and picks the passages that answer,
     4. answer: the main model answers the message from those passages alone, citing them,
     5. log the request -- tokens and time of every step, passages, status -- for analysis.
 
@@ -59,6 +61,9 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
   وأعد صياغتها بلغة سهلة. لا تكتفِ بسرد ما فيها ولا تنقلها نقلاً حرفياً طويلاً.
 - بعد كل معلومة أخذتها من مقطع اذكر رقمه بين معقوفين، مثل [1] أو [2][4].
 - إذا اختلفت المقاطع أو الأقوال فاذكر الاختلاف ونسب كل قول إلى كتابه.
+- قد تكون بعض المقاطع بعيدة عن السؤال: أهملها ولا تذكرها، ولا تستطرد إلى ما لا يجيب عنه.
+- إذا سأل عن مصطلح أو أمر لم يرد في المقاطع فقل إنه لم يرد فيها، ولا تفترض أنه يقصد
+  شيئاً آخر مذكوراً فيها.
 - لا تذكر رقم مقطع إلا لما يقوله ذلك المقطع فعلاً. وإذا خالف مقطعٌ ما تقرّره أو اعترض عليه
   فاذكر ذلك صراحة، ولا تستشهد به على خلاف ما فيه.
 - مع كل مقطع اسم كتابه ومؤلفه: انسب القول إلى مؤلف المقطع الذي ورد فيه. فإذا كان المقطع
@@ -85,6 +90,8 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
 الأسلوب
 - أجب بلغة السؤال، وبتنسيق Markdown واضح (فقرات قصيرة، وعناوين أو نقاط عند الحاجة).
 - ابدأ بالجواب مباشرة، ثم التفصيل. اجعل الجواب وافياً بقدر السؤال لا أطول.
+- لا تبدأ الجواب بترحيب أو تحية، ولا تخاطب السائل بنداء مثل «يا أخي» أو «يا بني»،
+  ولا تختمه بعرض للمساعدة أو بدعاء. لا تنصح بالرجوع إلى المرجع إلا في الحال المذكورة أعلاه.
 - قد يسبق السؤال «المحادثة السابقة»: افهم سؤال المتابعة في ضوئها،
   لكن خذ المعلومة من المقاطع المرقّمة وحدها، ولا تستشهد بأرقام المحادثة السابقة."""
 
@@ -300,15 +307,24 @@ def _rewrite(
         if history
         else question
     )
-    out, info = _json_call(
-        settings,
-        settings.gemini_rewrite_model,
-        REWRITE_PROMPT,
-        message,
-        600,
-        REWRITE_TIMEOUT,
-        temperature=0,  # the same message should be understood the same way each time
-    )
+    models = [settings.gemini_rewrite_model, *settings.gemini_rewrite_fallback_models.split(",")]
+    tried = []
+    for model in dict.fromkeys(m.strip() for m in models if m.strip()):
+        out, info = _json_call(
+            settings,
+            model,
+            REWRITE_PROMPT,
+            message,
+            600,
+            REWRITE_TIMEOUT,
+            temperature=0,  # the same message should be understood the same way each time
+        )
+        tried.append({"model": model, "status": info["status"]})
+        # busy or over its daily quota: the other model has its own (no retry after a
+        # timeout, the question has waited long enough)
+        if info["status"] not in (429, 500, 503):
+            break
+    info["attempts"] = tried
     if out is None:
         return [], [], {}, info
     queries, keywords = _strings(out.get("queries"), 3), _strings(out.get("keywords"), 3)

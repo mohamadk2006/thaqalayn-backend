@@ -50,15 +50,18 @@ class Settings(BaseSettings):
     # container, searched in Qdrant, and answered by Gemini from the passages found.
     # Off until GEMINI_API_KEY and QDRANT_API_KEY are set.
     gemini_api_key: str = ""
-    gemini_chat_model: str = "gemini-3.8-flash"
+    # Free tier (per Google Cloud project): each flash-lite model has 500 requests a day and
+    # 15 a minute, the flash models 20 a day and 5 a minute. A question takes one request on
+    # each lite model: the answer here, the rewrite on the other.
+    gemini_chat_model: str = "gemini-3.1-flash-lite"
     # Tried in order when the model above is busy (503), over quota (429) or too slow.
-    gemini_fallback_models: str = "gemini-3.6-flash,gemini-3.5-flash-lite"
+    gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash"
     gemini_attempt_timeout: float = 45.0  # seconds one model gets before the next is tried
     qdrant_url: str = "http://thaqalayn-qdrant:6333"
     qdrant_api_key: str = ""
     qdrant_collection: str = "library_bge_m3"
     embedder_url: str = "http://thaqalayn-embedder:8080"
-    chat_passages: int = 8  # passages sent to Gemini with the question
+    chat_passages: int = 12  # passages sent to Gemini with the question
     # Before the search, a cheap model turns the user's message into search texts written
     # the way the books would say it (CHAT_REWRITE=false: search the message as typed).
     # Seconds a catalogue answer (works list, work details) is reused before asking the
@@ -67,18 +70,22 @@ class Settings(BaseSettings):
     chat_keep_warm: bool = True  # a search every 90 s, so the first question is not the slow one
     chat_rewrite: bool = True
     gemini_rewrite_model: str = "gemini-3.5-flash-lite"
+    # Tried in order when the rewrite model is busy or over quota (comma-separated).
+    gemini_rewrite_fallback_models: str = "gemini-3.1-flash-lite"
     # The rewrite's exact keywords also go to the library's word search (CHAT_WORD_SEARCH).
     chat_word_search: bool = True
     # A cheap model picks the best passages among the candidates (CHAT_RERANK=false: the
     # merged order). CHAT_CANDIDATES: passages the vector search brings for it to choose from.
-    chat_rerank: bool = True
+    # Off by default: it costs a request per question, and the answer model reads
+    # CHAT_PASSAGES of the merged list instead.
+    chat_rerank: bool = False
     gemini_rerank_model: str = "gemini-3.5-flash-lite"
     chat_candidates: int = 20
     # Limits that keep the free Gemini quota from running out (app/services/chat_limits.py);
-    # 0 = no limit. A question costs about three Gemini calls.
+    # 0 = no limit. A question costs two Gemini calls (rewrite and answer).
     chat_daily_limit: int = 10  # questions per asker per day (UTC)
     chat_per_minute: int = 3  # questions per asker per minute
-    chat_global_daily_limit: int = 150  # questions per day for everyone
+    chat_global_daily_limit: int = 450  # questions per day for everyone (500 free requests a model)
     chat_max_chars: int = 500  # longest question
     chat_history_messages: int = 6  # earlier messages the model sees in a follow-up
     chat_max_messages: int = 40  # per conversation, then the user starts a new one
