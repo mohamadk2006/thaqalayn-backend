@@ -25,6 +25,7 @@ from app.api import (
     chat,
     conversations,
     errors,
+    hadith,
     health,
     metadata,
     push,
@@ -183,6 +184,7 @@ def create_app() -> FastAPI:
     app.include_router(search.router, prefix="/api")
     app.include_router(toc_search.router, prefix="/api")
     app.include_router(chat.router, prefix="/api")
+    app.include_router(hadith.router, prefix="/api")
     app.include_router(conversations.router, prefix="/api")
     app.include_router(push.router, prefix="/api")
     app.include_router(account.router, prefix="/api")

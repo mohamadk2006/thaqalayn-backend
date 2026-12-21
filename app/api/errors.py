@@ -24,6 +24,7 @@ DETAILS = {
     "conversation_not_found": "هذه المحادثة غير موجودة.",
     "conversation_full": "المحادثة طويلة، ابدأ محادثة جديدة.",
     "too_many_conversations": "لديك محادثات كثيرة، احذف بعضها أولاً.",
+    "text_too_short": "النص قصير، أدخل أربع كلمات على الأقل من الحديث.",
 }
 
 
