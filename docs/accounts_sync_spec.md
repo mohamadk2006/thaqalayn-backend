@@ -157,11 +157,13 @@ class EmailSender(Protocol):
     async def send_code(self, to: str, code: str, language: str) -> None: ...
 ```
 
-- Implementations: `BrevoSender`, `ResendSender` and `ConsoleSender`.
+- Implementations: `CloudflareSender`, `BrevoSender`, `ResendSender` and `ConsoleSender`.
 - `ConsoleSender` is for development. It writes the code to the server log instead of sending it.
 - `send_code` raises `EmailQuotaExceeded` or `EmailSendFailed`.
 - Settings:
-  - `EMAIL_PROVIDERS="brevo,resend"` lists the providers in the order to try them;
+  - `EMAIL_PROVIDERS="cloudflare,brevo,resend"` lists the providers in the order to try them;
+  - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_EMAIL_TOKEN` (permission "Email Sending: Edit") are for
+    Cloudflare Email Sending;
   - `BREVO_API_KEY` and `RESEND_API_KEY` hold the keys;
   - `EMAIL_FROM="مكتبة الثقلين <noreply@thaqalaynlibrary.com>"` is the sender.
 
@@ -172,6 +174,10 @@ class EmailSender(Protocol):
   a later resend from the user works.
 - Log every send attempt to an `email_sends` table: provider, ok or error, a hash of the email,
   and the time. Never log the code.
+
+**Brevo hides its limit:** past its daily credits it still accepts each email and then drops it, so
+no failover happens (2026-12-28: sign-ups stopped for hours at 300 emails). Cloudflare answers 429
+at its daily limit, so put it first and Brevo after it.
 
 ### 2.4 Domain setup (one time, needed by both providers)
 

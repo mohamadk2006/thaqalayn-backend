@@ -434,6 +434,64 @@ def test_providers_without_keys_are_skipped():
     )
 
 
+def _cloudflare(monkeypatch, status, body):
+    calls = []
+
+    def post(url, payload, headers):
+        calls.append((url, payload, headers))
+        return status, body
+
+    monkeypatch.setattr(email_sender, "_post", post)
+    s = Settings(
+        email_providers="cloudflare,brevo",
+        cloudflare_account_id="acc",
+        cloudflare_email_token="tok",
+        brevo_api_key="",
+        email_from="مكتبة الثقلين <noreply@x.com>",
+    )
+    (sender,) = email_sender.senders(s)
+    return sender, calls
+
+
+async def test_cloudflare_request(monkeypatch):
+    ok = '{"success":true,"result":{"delivered":["a@x.com"],"permanent_bounces":[],"queued":[]}}'
+    sender, calls = _cloudflare(monkeypatch, 200, ok)
+    await sender.send_code("a@x.com", "042917", "ar")
+    ((url, body, headers),) = calls
+    assert url == "https://api.cloudflare.com/client/v4/accounts/acc/email/sending/send"
+    assert headers == {"authorization": "Bearer tok"}
+    assert body["to"] == "a@x.com"
+    assert body["from"] == {"address": "noreply@x.com", "name": "مكتبة الثقلين"}
+    assert "042917" in body["subject"] and "042917" in body["text"] and "042917" in body["html"]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error"),
+    [
+        (429, '{"success":false}', email_sender.EmailQuotaExceeded),  # the daily limit
+        (403, '{"success":false}', email_sender.EmailSendFailed),
+        (0, "URLError", email_sender.EmailSendFailed),
+        (200, '{"result":{"permanent_bounces":["a@x.com"]}}', email_sender.EmailSendFailed),
+        (200, '{"result":{"suppressed_recipients":["a@x.com"]}}', email_sender.EmailSendFailed),
+    ],
+)
+async def test_cloudflare_refusals_go_to_the_next_provider(monkeypatch, status, body, error):
+    sender, _ = _cloudflare(monkeypatch, status, body)
+    with pytest.raises(error):
+        await sender.send_code("a@x.com", "042917", "ar")
+
+
+@pytest.mark.parametrize(("account", "token"), [("", "tok"), ("acc", "")])
+def test_cloudflare_without_its_settings_is_skipped(account, token):
+    s = Settings(
+        email_providers="cloudflare,brevo",
+        cloudflare_account_id=account,
+        cloudflare_email_token=token,
+        brevo_api_key="k",
+    )
+    assert [p.name for p in email_sender.senders(s)] == ["brevo"]
+
+
 def test_iso_times_are_utc_with_milliseconds():
     from app.services.auth_service import iso
 

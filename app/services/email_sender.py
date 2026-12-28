@@ -1,8 +1,9 @@
-"""Sending the sign-in code by email, through a free provider plan, with failover.
+"""Sending the sign-in code by email, with failover between providers.
 
-Providers (EMAIL_PROVIDERS, tried in order): Brevo's transactional API, Resend, and
-"console", which only writes the code to the server log (development and testing). Each
-send attempt is logged in email_sends with a hash of the address, never the code.
+Providers (EMAIL_PROVIDERS, tried in order): Cloudflare Email Sending, Brevo's
+transactional API, Resend, and "console", which only writes the code to the server log
+(development and testing). Each send attempt is logged in email_sends with a hash of the
+address, never the code.
 
 The email has no links and no images (a code-only email reads less like phishing): the
 code is in the subject, so it shows in the notification, and large in an RTL body.
@@ -125,6 +126,43 @@ def _raise_for(provider: str, status: int, body: str) -> None:
     raise EmailSendFailed(f"{provider} {status}: {body[:200]}")
 
 
+class CloudflareSender:
+    """Cloudflare Email Sending (REST). Past the account's daily limit it answers 429, so
+    the next provider takes over; Brevo accepts the email and drops it instead."""
+
+    name = "cloudflare"
+
+    def __init__(self, account_id: str, api_token: str, sender: str):
+        self.url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/email/sending/send"
+        )
+        self.api_token, (self.from_name, self.from_email) = api_token, parse_from(sender)
+
+    async def send_code(self, to: str, code: str, language: str) -> None:
+        subject, plain, html = compose(code, language)
+        body = {
+            "from": {"address": self.from_email, "name": self.from_name}
+            if self.from_name
+            else self.from_email,
+            "to": to,
+            "subject": subject,
+            "text": plain,
+            "html": html,
+        }
+        status, text_ = await asyncio.to_thread(
+            _post, self.url, body, {"authorization": f"Bearer {self.api_token}"}
+        )
+        _raise_for(self.name, status, text_)
+        # A 200 can still list the address as refused (bounced or suppressed).
+        try:
+            result = json.loads(text_).get("result") or {}
+        except (ValueError, AttributeError):
+            result = {}
+        for refused in ("permanent_bounces", "suppressed_recipients"):
+            if result.get(refused):
+                raise EmailSendFailed(f"{self.name}: recipient in {refused}")
+
+
 class BrevoSender:
     name = "brevo"
     url = "https://api.brevo.com/v3/smtp/email"
@@ -174,7 +212,19 @@ def senders(settings: Settings) -> list[EmailSender]:
     """The configured providers in order; one without its key is left out."""
     out: list[EmailSender] = []
     for name in (n.strip().lower() for n in settings.email_providers.split(",")):
-        if name == "brevo" and settings.brevo_api_key:
+        if (
+            name == "cloudflare"
+            and settings.cloudflare_account_id
+            and settings.cloudflare_email_token
+        ):
+            out.append(
+                CloudflareSender(
+                    settings.cloudflare_account_id,
+                    settings.cloudflare_email_token,
+                    settings.email_from,
+                )
+            )
+        elif name == "brevo" and settings.brevo_api_key:
             out.append(BrevoSender(settings.brevo_api_key, settings.email_from))
         elif name == "resend" and settings.resend_api_key:
             out.append(ResendSender(settings.resend_api_key, settings.email_from))

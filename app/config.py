@@ -108,16 +108,19 @@ class Settings(BaseSettings):
     # Empty: no bypass.
     review_email: str = ""
     review_code: str = ""
-    # Providers tried in order to send a code (brevo, resend; "console" writes the code to
-    # the server log instead, for development and testing). A provider without its key is
-    # skipped.
-    email_providers: str = "brevo,resend"
+    # Providers tried in order to send a code (cloudflare, brevo, resend; "console"
+    # writes the code to the server log instead, for development and testing). A
+    # provider without its key is skipped.
+    email_providers: str = "cloudflare,brevo,resend"
     # Sign-in emails for everyone together per day (UTC); past it /auth/email/start answers
     # 429, so a flood from many addresses can't use up the email quota. 0 = no limit.
     auth_daily_email_limit: int = 2000
     # The interactive API docs (/docs, /redoc, /openapi.json). Set API_DOCS=false in
     # production once nobody needs them.
     api_docs: bool = True
+    # Cloudflare Email Sending: the account id and an API token with "Email Sending: Edit".
+    cloudflare_account_id: str = ""
+    cloudflare_email_token: str = ""
     brevo_api_key: str = ""
     resend_api_key: str = ""
     email_from: str = "مكتبة الثقلين <noreply@thaqalaynlibrary.com>"
