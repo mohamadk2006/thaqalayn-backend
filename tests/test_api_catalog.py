@@ -16,8 +16,9 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.config import Settings, get_settings
-from app.db import get_sessionmaker
+from app.db import get_engine, get_sessionmaker
 from app.main import create_app
+from app.services import download_cache
 
 IMPORTER = Path(__file__).resolve().parents[1] / "scripts" / "import" / "import_books.py"
 spec = importlib.util.spec_from_file_location("import_books", IMPORTER)
@@ -243,8 +244,48 @@ class TestDownload:
 
     async def test_content_length_matches_stored_size(self, imported: AsyncClient):
         detail = (await imported.get(f"/api/books/{BOOK_A}")).json()
-        response = await imported.get(f"/api/books/{BOOK_A}/download")
+        response = await imported.get(
+            f"/api/books/{BOOK_A}/download", headers={"accept-encoding": "identity"}
+        )
         assert int(response.headers["content-length"]) == detail["sizeBytes"]
+
+    async def test_gzip_download_is_the_saved_copy(self, imported: AsyncClient, monkeypatch):
+        monkeypatch.setattr(download_cache, "MIN_FREE_BYTES", 0)
+        url = f"/api/books/{BOOK_A}/download"
+        plain = await imported.get(url, headers={"accept-encoding": "identity"})
+        first = await imported.get(url, headers={"accept-encoding": "gzip"})
+        monkeypatch.setattr(download_cache.gzip, "compress", None)  # not compressed again
+        second = await imported.get(url, headers={"accept-encoding": "gzip"})
+        for r in (first, second):
+            assert r.status_code == 200
+            assert r.headers["content-encoding"] == "gzip"
+            assert "content-length" not in r.headers
+            assert r.content == plain.content  # httpx unpacks it
+            for same in ("etag", "last-modified", "content-type", "content-disposition"):
+                assert r.headers[same] == plain.headers[same]
+
+    async def test_a_range_is_of_the_plain_file(self, imported: AsyncClient):
+        url = f"/api/books/{BOOK_A}/download"
+        plain = await imported.get(url, headers={"accept-encoding": "identity"})
+        part = await imported.get(
+            url, headers={"accept-encoding": "gzip", "range": "bytes=10-49"}
+        )
+        assert part.status_code == 206 and "content-encoding" not in part.headers
+        assert part.content == plain.content[10:50]
+
+    async def test_no_connection_is_held_while_sending(self, imported: AsyncClient, monkeypatch):
+        held = []
+
+        async def compressed(path):
+            held.append(get_engine().pool.checkedout())
+            return None  # as when the copy can't be saved: the book is still sent
+
+        monkeypatch.setattr(download_cache, "compressed", compressed)
+        r = await imported.get(
+            f"/api/books/{BOOK_A}/download", headers={"accept-encoding": "gzip"}
+        )
+        assert r.status_code == 200 and r.json()["bookId"] == BOOK_A
+        assert held == [0]
 
     async def test_unpublished_or_unknown_book_404s(self, imported: AsyncClient):
         response = await imported.get("/api/books/999999999/download")

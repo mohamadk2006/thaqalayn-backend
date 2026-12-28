@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +15,7 @@ from app.db import get_session
 from app.models import Book
 from app.schemas.catalog import BookOut, PageEnvelope
 from app.schemas.reader import PageResponse, TocResponse
-from app.services import catalog_service, reader_service
+from app.services import catalog_service, download_cache, reader_service
 
 router = APIRouter(tags=["books"])
 
@@ -65,6 +65,7 @@ def _resolve_under_root(root: Path, relative: str) -> Path:
 @router.get("/books/{book_id}/download")
 async def download_book(
     book_id: int,
+    request: Request,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> FileResponse:
@@ -82,11 +83,39 @@ async def download_book(
     if not path.is_file():
         raise HTTPException(404, detail="content file missing on disk")
 
-    return FileResponse(
+    # The database connection goes back to the pool now, not after a slow phone has received
+    # the whole file.
+    await session.close()
+
+    plain = FileResponse(
         path,
         media_type="application/json",
         filename=f"{book_id}.json",
+        stat_result=path.stat(),
     )
+    # The copy compressed once and saved, unless the client can't take gzip or asks for a
+    # part of the file (ranges count in the plain file's bytes).
+    if "gzip" not in request.headers.get("accept-encoding", "") or "range" in request.headers:
+        return plain
+    packed = await download_cache.compressed(path)
+    if packed is None:
+        return plain  # GZipMiddleware compresses it on the way out
+    response = FileResponse(
+        packed,
+        media_type="application/json",
+        filename=f"{book_id}.json",
+        stat_result=packed.stat(),
+        headers={
+            "content-encoding": "gzip",
+            "vary": "Accept-Encoding",
+            "etag": plain.headers["etag"],
+            "last-modified": plain.headers["last-modified"],
+        },
+    )
+    # No length, as when GZipMiddleware compressed it: an app may compare it with sizeBytes
+    # or with the bytes it unpacks to show progress.
+    del response.headers["content-length"]
+    return response
 
 
 @router.get("/books/{book_id}/cover")
@@ -119,6 +148,7 @@ async def _load_published_book(session: AsyncSession, settings: Settings, book_i
             )
         )
     ).first()
+    await session.close()  # nothing more to read: don't hold a connection while reading files
     if row is None or not row.content_path:
         raise HTTPException(404, detail="book not found")
     path = _resolve_under_root(settings.books_root, row.content_path)

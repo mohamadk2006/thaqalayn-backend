@@ -140,14 +140,14 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         **({} if get_settings().api_docs else _NO_DOCS),
     )
-    # Gzip transport for responses over 1KB — book downloads are the target (Arabic
-    # text compresses 70-80%+), but this also shrinks large catalog/search pages for
-    # free. TEMPORARY: when Nginx goes in front on the VPS (the HTTPS/Nginx
-    # milestone), decide whether Nginx's own `gzip on` replaces this middleware or
-    # whether both stay — double compression isn't broken (gzip won't recompress an
-    # already-gzip Content-Encoding), just pointless CPU. Remove this if Nginx takes
-    # over the job.
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    # Gzip transport for responses over 1KB (Arabic text compresses 70-80%+). TEMPORARY:
+    # when Nginx goes in front on the VPS (the HTTPS/Nginx milestone), decide whether
+    # Nginx's own `gzip on` replaces this middleware or whether both stay — double
+    # compression isn't broken (gzip won't recompress an already-gzip Content-Encoding),
+    # just pointless CPU. Remove this if Nginx takes over the job.
+    # Books are sent already compressed (app/services/download_cache.py). Level 6: the
+    # default 9 takes nearly 3 times the CPU for answers about 3% smaller.
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
     # HTTPS only from now on for browsers that have seen the API once (accounts send tokens).
     @app.middleware("http")
