@@ -7,6 +7,8 @@ private topic:
    API, workbench, website, database, Qdrant, embedder, disk (≥ 90%) and memory (< 400 MB).
    - **Speed:** 5 random real requests from `sample_paths.txt` each minute; "SLOW" alert when
      their median stays over 2 s for 5 minutes (`SLOW_SECONDS`, `SLOW_MINUTES`).
+   - **Sign-in:** "BROKEN" alert when none of the last 8 people who asked for an emailed code used
+     it (`SIGNIN_PEOPLE`): the emails are not arriving, even if the provider accepted them.
    - **Alerts:** after 3 failing minutes; reminds every hour; says when the problem clears.
    - **Restarts:** the API or workbench container when it stops answering (at most every 15 min).
 2. **`.github/workflows/uptime.yml`, on GitHub, every 5 minutes:** the site and the API from

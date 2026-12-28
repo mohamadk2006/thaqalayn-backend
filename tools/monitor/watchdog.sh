@@ -2,9 +2,9 @@
 # Server watchdog, run every minute by cron on the production VPS (see tools/monitor/README.md).
 #
 # Checks the API, the workbench, the website, the database, Qdrant, the embedder, disk and
-# memory, and whether the API is slow. A check that fails 3 runs in a row (3 minutes; the speed
-# check 5) sends a push alert through ntfy, then a reminder every hour while it stays down, and a
-# "back up" message when it recovers.
+# memory, whether the API is slow, and whether people can sign in with an emailed code. A check
+# that fails 3 runs in a row (3 minutes; the speed check 5) sends a push alert through ntfy,
+# then a reminder every hour while it stays down, and a "back" message when it recovers.
 # The API and the workbench are restarted when they stop answering (at most once per 15 min);
 # a database outage is only reported -- restarting the API would not fix it.
 #
@@ -21,6 +21,7 @@ WORKBENCH_APP=llcjpdqrnpmidnlwkxbvkimq
 FAILS_BEFORE_ALERT=3
 SLOW_SECONDS=2     # the API counts as slow when its typical (median) answer takes longer
 SLOW_MINUTES=5     # ... for this many minutes in a row
+SIGNIN_PEOPLE=8    # sign-in counts as broken when none of the last 8 people used their code
 REMIND_EVERY=3600
 RESTART_GAP=900
 
@@ -131,6 +132,24 @@ for name in thaqalayn-qdrant thaqalayn-embedder; do
   st=$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null)
   [ "$st" = running ] && record "$name" 1 "" || record "$name" 0 "$name is '${st:-missing}'"
 done
+
+# sign-in: codes are requested but nobody manages to use one (the emails do not arrive: a
+# provider can accept an email and drop it, as Brevo does past its daily credits). Judged on the
+# last SIGNIN_PEOPLE people who asked, leaving out the last 5 minutes; about 3 in 4 normally
+# use their code. Not judged when the database does not answer or too few people asked.
+signin=$(timeout 20 docker exec huf6d33j3nrd4wr9mx5wn4bv psql -U thaqalayn -d thaqalayn -AtF' ' -c "
+  SELECT count(*), count(*) FILTER (WHERE used) FROM (
+    SELECT bool_or(used_at IS NOT NULL) AS used FROM email_codes
+    WHERE created_at BETWEEN now() - interval '1 day' AND now() - interval '5 minutes'
+    GROUP BY email ORDER BY max(created_at) DESC LIMIT $SIGNIN_PEOPLE) p" 2>/dev/null)
+if [ -n "$signin" ]; then
+  read -r asked entered <<< "$signin"
+  if [ "$asked" -ge "$SIGNIN_PEOPLE" ] && [ "$entered" -eq 0 ]; then
+    record sign-in 0 "the last $asked people who asked for a sign-in code could not use it: check the email providers (Cloudflare, Brevo) and their daily limits" 3 BROKEN
+  else
+    record sign-in 1 ""
+  fi
+fi
 
 # disk and memory
 used=$(df --output=pcent / | tail -1 | tr -dc 0-9)
