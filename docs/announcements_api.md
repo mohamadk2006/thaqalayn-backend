@@ -39,6 +39,9 @@ only. An expired token is no error here (do not refresh it just for this request
 }
 ```
 
+`newBooks` is for the alert only; a page of recently added books uses
+`GET /api/works/recent` ([recent_works_api.md](recent_works_api.md)).
+
 `button` and `newBooks` may be `null`, `announcements` may be empty. `works` holds the newest 20;
 `count` is the full number. Ignore a `type` you do not know.
 

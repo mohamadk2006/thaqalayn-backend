@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+import datetime as dt
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.conditional import json_or_304
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.schemas.catalog import PageEnvelope, WorkDetailOut, WorkOut
-from app.services import catalog_service
+from app.services import catalog_service, recent_works
 from app.services.response_cache import TTLCache, missing
 
 router = APIRouter(tags=["works"])
@@ -41,6 +44,35 @@ async def list_works(
     result = PageEnvelope(page=page, limit=limit, total=total, items=items)
     _cache.set(key, result, settings.catalog_cache_seconds)
     return result
+
+
+# Before /works/{work_id}, which would take "recent" for an id.
+@router.get("/works/recent")
+async def list_recent_works(
+    request: Request,
+    page: int = Query(1, ge=1, le=100_000),
+    limit: int = Query(50, ge=1, le=200),
+    days: int = Query(90, ge=1, le=365),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Works that gained a book in the last `days`, newest first (docs/recent_works_api.md)."""
+    now = dt.datetime.now(dt.UTC)
+    rows, total = await recent_works.recent(
+        session, now - dt.timedelta(days=days), now, limit, (page - 1) * limit
+    )
+    items = [
+        {
+            "workId": str(w.id),
+            "title": w.title,
+            "author": w.author or "",
+            "language": w.language,
+            "volumeCount": w.volume_count,
+            "addedAt": w.added_at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "isNewWork": w.is_new,
+        }
+        for w in rows
+    ]
+    return json_or_304(request, {"page": page, "limit": limit, "total": total, "items": items})
 
 
 @router.get("/works/{work_id}", response_model=WorkDetailOut)

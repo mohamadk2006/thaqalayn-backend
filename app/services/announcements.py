@@ -10,12 +10,12 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.models.announcement import Announcement
-from app.services import auth_service
+from app.services import auth_service, recent_works
 
 VERSION = re.compile(r"\d{1,5}(\.\d{1,5}){0,3}")
 NEW_BOOKS_EVERY = dt.timedelta(hours=20)  # at most one new-books alert a day
@@ -86,22 +86,8 @@ def new_books_title(n: int, language: str) -> str:
 
 
 async def works_added(session: AsyncSession, since: dt.datetime, until: dt.datetime) -> list:
-    """Works with a book published in (since, until], newest first. push_service.scan_books
-    records when each book was first seen; the whole library at the start counts as old."""
-    return (
-        await session.execute(
-            text("""
-                SELECT w.id, w.title, a.name AS author, count(*) OVER () AS total
-                FROM (SELECT b.work_id, max(v.first_seen_at) AS added
-                      FROM push_book_versions v JOIN books b ON b.id = v.book_id
-                      WHERE v.first_seen_at > :since AND v.first_seen_at <= :until
-                        AND b.is_published
-                      GROUP BY b.work_id) n
-                JOIN works w ON w.id = n.work_id LEFT JOIN authors a ON a.id = w.author_id
-                ORDER BY n.added DESC, w.id DESC LIMIT :n"""),
-            {"since": since, "until": until, "n": WORKS_LISTED},
-        )
-    ).all()
+    """The newest works with a book published in (since, until]; each row has the `total`."""
+    return (await recent_works.recent(session, since, until, WORKS_LISTED))[0]
 
 
 async def new_books(
