@@ -99,6 +99,7 @@ async def test_overview_counts_what_happened(admin):
     await add_code("two", 0)
     await ask(uid)
     await ask(uid, "error")
+    await ask(uid, "rate_limited")
     await run("INSERT INTO push_outbox (user_id, kind, title, body, status, error)"
               " VALUES (:u, 'chat_answer', 't', 'b', 'failed', 'why')", u=uid)
     after = (await admin.get("/admin/stats/data?tz=Asia/Beirut")).json()
@@ -111,8 +112,8 @@ async def test_overview_counts_what_happened(admin):
 
     assert grew("accounts", "total") == grew("accounts", "new_24h") == 1
     assert (grew("signin", "asked"), grew("signin", "entered")) == (2, 1)
-    assert (grew("chat", "asked"), grew("chat", "failed"), grew("chat", "people")) == (2, 1, 1)
-    assert grew("chat", "today_utc") == 2
+    assert (grew("chat", "asked"), grew("chat", "failed"), grew("chat", "people")) == (3, 1, 1)
+    assert (grew("chat", "refused"), grew("chat", "today")) == (1, 3)
     assert grew("push", "failed") == 1
     assert next(p for p in after["signin"]["providers"] if p["name"] == "fakestats")["sent"] == 2
     assert len(after["accounts"]["hours"]) == 24 and len(after["accounts"]["days"]) == 14
@@ -161,7 +162,7 @@ def test_unknown_time_zone_and_wrong_limits_are_ignored():
 def _alerts(signin=None, chat=None, push=None):
     return [(a["code"], a["level"]) for a in admin_stats.alerts(
         {"broken": False, "providers": [], **(signin or {})},
-        {"limit": 450, "today_utc": 0, "asked": 0, "failed": 0, **(chat or {})},
+        {"limit": 450, "today": 0, "asked": 0, "failed": 0, **(chat or {})},
         {"sent": 0, "failed": 0, **(push or {})},
     )]
 
@@ -170,8 +171,8 @@ def test_alerts():
     assert _alerts() == []
     assert _alerts(push={"failed": 3}) == [("push_failing", "bad")]
     assert _alerts(push={"failed": 3, "sent": 5}) == []
-    assert _alerts(chat={"today_utc": 360}) == [("chat_quota", "warn")]
-    assert _alerts(chat={"today_utc": 450}, signin={"broken": True}) == [
+    assert _alerts(chat={"today": 360}) == [("chat_quota", "warn")]
+    assert _alerts(chat={"today": 450}, signin={"broken": True}) == [
         ("signin_broken", "bad"), ("chat_quota", "bad"),
     ]
     full, room = {"sent": 200, "limit": 200}, {"sent": 0, "limit": 300}

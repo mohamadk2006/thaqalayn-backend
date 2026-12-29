@@ -7,12 +7,14 @@ questions next to an email would be a record of someone's religious reading.
 
 from __future__ import annotations
 
+import datetime as dt
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.services.chat_limits import day_start
 
 SIGNIN_PEOPLE = 8  # sign-in counts as broken when none of the last 8 people used their code
 USERS_PER_PAGE = 25
@@ -149,8 +151,7 @@ def _has_key(settings: Settings, provider: str) -> bool:
 
 async def _chat(session: AsyncSession, tz: str, settings: Settings) -> dict:
     head = (await _all(session, """
-        SELECT count(*) FILTER (WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC')
-                                AT TIME ZONE 'UTC') AS today_utc,
+        SELECT count(*) FILTER (WHERE created_at >= :day) AS today,
                count(*) FILTER (WHERE recent) AS asked,
                count(DISTINCT who) FILTER (WHERE recent) AS people,
                count(*) FILTER (WHERE recent AND status = 'error') AS failed,
@@ -159,7 +160,8 @@ async def _chat(session: AsyncSession, tz: str, settings: Settings) -> dict:
                       FILTER (WHERE recent AND status = 'ok') / 1000)::numeric, 1)::float
                    AS seconds
         FROM (SELECT *, created_at > now() - interval '1 day' AS recent FROM chat_requests
-              WHERE created_at > now() - interval '2 days') c"""))[0]
+              WHERE created_at > now() - interval '2 days') c""",
+        day=day_start(dt.datetime.now(dt.UTC))))[0]  # the day the limit itself counts
     return {
         **head, "limit": settings.chat_global_daily_limit or None,
         "days": await _series(session, "day", 14, tz, "chat_requests",
@@ -198,10 +200,10 @@ def alerts(signin: dict, chat: dict, push: dict) -> list[dict]:
         if used >= 0.8 * room:
             level = "bad" if used >= room else "warn"
             out.append({"level": level, "code": "email_quota", "n": used, "of": room})
-    if chat["limit"] and chat["today_utc"] >= 0.8 * chat["limit"]:
-        level = "bad" if chat["today_utc"] >= chat["limit"] else "warn"
+    if chat["limit"] and chat["today"] >= 0.8 * chat["limit"]:
+        level = "bad" if chat["today"] >= chat["limit"] else "warn"
         out.append(
-            {"level": level, "code": "chat_quota", "n": chat["today_utc"], "of": chat["limit"]}
+            {"level": level, "code": "chat_quota", "n": chat["today"], "of": chat["limit"]}
         )
     if chat["asked"] >= 20 and chat["failed"] >= 0.05 * chat["asked"]:
         out.append(

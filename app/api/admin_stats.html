@@ -262,7 +262,7 @@ const ALERTS = {
   signin_broken: a => ["الدخول متوقف", `آخر ${a.n} أشخاص طلبوا رمزاً لم يتمكن أحد منهم من استعماله. راجع خدمات البريد وحدودها.`],
   push_failing: a => ["إشعارات الآيفون لا تصل", `فشل ${n(a.n)} إشعاراً ولم يصل أي إشعار في آخر 24 ساعة.`],
   email_quota: a => ["رسائل البريد تقترب من الحد اليومي", `أُرسلت ${n(a.n)} من ${n(a.of)} رسالة. بعد الحد لن تصل رموز الدخول.`],
-  chat_quota: a => ["أسئلة الذكاء الاصطناعي تقترب من الحد اليومي", `${n(a.n)} من ${n(a.of)} سؤالاً اليوم. يبدأ العدّ من جديد عند منتصف الليل بتوقيت غرينتش.`],
+  chat_quota: a => ["أسئلة الذكاء الاصطناعي تقترب من الحد اليومي", `${n(a.n)} من ${n(a.of)} سؤالاً اليوم. يبدأ العدّ من جديد مع حصة Google، عند منتصف الليل بتوقيت المحيط الهادئ.`],
   chat_errors: a => ["أسئلة بلا جواب", `فشل ${n(a.n)} من ${n(a.of)} سؤالاً في آخر 24 ساعة.`],
 };
 function figures(id, items) {
@@ -369,8 +369,8 @@ function draw(d) {
   $("c-code").append(el("p", "small muted read", el("span", "key", el("i", "soft"), "طلبوا رمزاً"), el("span", "key", el("i"), "دخلوا")));
   $("m-mail").replaceChildren(...(s.providers.length ? s.providers.map(x => meter(MAILERS[x.name] || x.name, x.sent, x.limit, x.failed ? `رُفضت ${n(x.failed)} رسالة` : null)) : [el("p", "muted", "لم تُرسل أي رسالة اليوم.")]),
     el("p", "small muted", "العدد هو ما قبلته الخدمة للإرسال. استعمال الرمز هو الدليل على وصوله."));
-  figures("f-chat", [["سؤال", n(c.asked)], ["شخص", n(c.people)], ["بلا جواب بسبب خطأ", n(c.failed), c.failed ? "is-bad" : ""], ["ثانية للجواب عادةً", c.seconds ?? "—"]]);
-  $("m-chat").replaceChildren(meter("حد اليوم (بتوقيت غرينتش)", c.today_utc, c.limit));
+  figures("f-chat", [["سؤال", n(c.asked)], ["شخص", n(c.people)], ["بلا جواب بسبب خطأ", n(c.failed), c.failed ? "is-bad" : ""], ["رفضه Google (الحصة)", n(c.refused), c.refused ? "is-bad" : ""], ["ثانية للجواب عادةً", c.seconds ?? "—"]]);
+  $("m-chat").replaceChildren(meter("حد اليوم (يتجدد مع حصة Google)", c.today, c.limit));
   chart("c-chat", c.days, "day", ["n"], r => `${n(r.n)} سؤال من ${n(r.people)} شخص`);
   figures("f-push", [["وصلت إلى Apple", n(p.sent)], ["فشلت", n(p.failed), p.failed ? "is-bad" : ""], ["في الانتظار", n(p.pending)], ["جهاز مسجّل", n(p.devices)]]);
   $("e-push").replaceChildren(...p.errors.map(e => el("p", "", `${n(e.n)} × `, el("code", "", e.error || "؟"))));
