@@ -50,6 +50,9 @@ X-App-Version: 1.4.0           (optional, max 32 chars)
   null; `text` is a line about it (subject, volumes, the author's death); `foundBy` is `"catalog"`. An app
   that ignores `kind` still works. One that knows it can show the cited books as cards with an
   "open" button. Up to 15 come; show only those the answer cites.
+- A message that names a book and a page ("كفاية الأصول ص 90 اشرحها") is answered from that very page:
+  it is `sources[0]`, with `foundBy: "page"`, followed by the pages before and after it. When the
+  library's edition has no such page the answer says so (`sources: []`).
 - `id`: the server's log entry for this question (useful when reporting a bad answer).
 
 ## Errors

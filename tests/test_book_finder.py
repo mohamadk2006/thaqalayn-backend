@@ -1,8 +1,13 @@
 """The chatbot's book requests: what the catalogue search finds for them (real Postgres)."""
 
-import pytest
+import json
 
-from app.models.library import Author, Book, Subject, Work, WorkSubject
+import pytest
+from sqlalchemy import func
+
+from app.config import Settings
+from app.models.library import Author, Book, Page, Subject, Work, WorkSubject
+from app.services import book_finder, book_pages
 from app.services.arabic import normalize
 from app.services.book_finder import Wanted, find
 
@@ -68,3 +73,59 @@ async def test_a_topic_is_looked_for_in_titles_and_in_the_books_pages(library):
     assert await found(library, 77000051, 77000041, 77000051, topics=["لا عنوان كهذا"]) == [5, 4]
     assert await found(library, titles=["كتاب غير موجود"]) == []
     assert await found(library, titles=["كتاب"]) == [] and await found(library) == []
+
+
+# ── a cited page (app/services/book_pages.py) ──────────────────────────────────────────
+
+
+QUOTE = "وكان الطائر الأزرق يغرد فوق الشجرة العالية كل صباح جميل"
+
+
+@pytest.fixture
+async def pages(library, tmp_path):
+    """Pages 1-3 of the two volumes of «زقزقة العصافير» (77000011, 77000012) and of its
+    commentary (77000031); the quote is on page 2 of the second volume."""
+    for book_id in (77000011, 77000012, 77000031):
+        out = []
+        for n in (1, 2, 3):
+            words = QUOTE if (book_id, n) == (77000012, 2) else f"نص الصفحة {n} من {book_id}"
+            library.add(
+                Page(
+                    book_id=book_id, sequence=n + 1, page_number=str(n), page_type="main",
+                    search_tsv=func.to_tsvector("simple", ""),
+                )
+            )  # fmt: skip
+            block = {"id": f"b{n}", "type": "text", "order": 0, "text": words}
+            out.append(
+                {"id": f"p{n}", "sequence": n + 1, "pageNumber": str(n), "blocks": [block]}
+            )
+        (tmp_path / f"{book_id}.json").write_text(json.dumps({"pages": out, "toc": []}))
+    await library.flush()
+    return library, Settings(books_root=tmp_path)
+
+
+async def test_the_cited_page_comes_with_the_pages_around_it(pages):
+    found = await book_pages.find(*pages, "زقزقة العصافير", [], 1, 2, "اشرح الصفحة 2")
+    assert [(p["bookId"], p["page"], p["sequence"]) for p in found.passages] == [
+        ("77000011", "2", 3), ("77000011", "1", 2), ("77000011", "3", 4),
+    ]  # fmt: skip
+    assert "نص الصفحة 2" in found.passages[0]["text"] and not found.quoted
+
+
+async def test_quoted_words_choose_the_volume(pages):
+    found = await book_pages.find(*pages, "زقزقة العصافير", [], None, 2, f"ما معنى: {QUOTE} ص 2")
+    assert found.quoted and found.passages[0]["bookId"] == "77000012" and found.volumes == 2
+    plain = await book_pages.find(*pages, "زقزقة العصافير", [], None, 2, "اشرح الصفحة 2")
+    assert plain.passages[0]["bookId"] == "77000011" and plain.volumes == 2
+
+
+async def test_a_page_or_book_that_is_not_there(pages):
+    found = await book_pages.find(*pages, "زقزقة العصافير", [], None, 99, "صفحة 99")
+    assert found.title == "زقزقة العصافير" and found.passages == []
+    found = await book_pages.find(*pages, "كتاب مجهول تماما", [], None, 1, "صفحة 1")
+    assert found.title is None and found.passages == []
+
+
+async def test_a_long_title_half_remembered(library):
+    ids = await book_finder.titled(library, "زقزقة العصافير في الحدائق", [])
+    assert ids[0] == 7_700_001

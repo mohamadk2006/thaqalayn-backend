@@ -192,13 +192,19 @@ Examples (message → authors / books / queries):
 - "ما أحاديث الصبر في الكافي؟" → books ["الكافي"], queries about patience in hadith.
 - "ماذا قال الإمام الصادق عن الصبر؟" → authors [] and books [] (the Imam is the topic).
 
+4. A page. When the user names a book AND a page number of it ("كفاية الأصول صفحة ٤٩٠ اشرحها لي",
+"الكافي ج2 ص222"), the type is "content" and the server reads that very page: write the number in
+"page", the volume in "volume" (0 when not given) and the title in "books". You have not seen the
+page, so never guess what it is about: when the user only wants the page itself (to see, explain or
+summarize it), leave "queries" and "keywords" empty.
+
 If a previous conversation is given, the new message may depend on it ("and what about the
 second one?", "explain more", "and in fiqh?"): write the queries and keywords so that each stands
 on its own, naming the topic, person or book the conversation is about.
 
 Return only JSON:
 {"type": "content", "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."],
-"books": ["..."], "titleWords": ["..."], "language": "", "volume": 0}"""
+"books": ["..."], "titleWords": ["..."], "language": "", "volume": 0, "page": 0}"""
 
 
 BOOKS_PROMPT = """أنت أمين مكتبة الثقلين، وهي مكتبة كتب إسلامية شيعية فيها أيضاً كتب لأهل السنة وغيرهم.
@@ -356,12 +362,12 @@ def build_books(question: str, books: list[dict], history=None) -> str:
     return f"{earlier}الكتب:\n" + "\n".join(lines) + f"\n\nالطلب: {question}"
 
 
-def build_contents(question: str, passages: list[dict], history=None, none_helps=False) -> str:
+def build_contents(question: str, passages: list[dict], history=None, note: str = "") -> str:
     """The user turn Gemini sees: the earlier turns (if any), the numbered passages, then the
-    question (after a note when the rerank found that none of the passages helps)."""
+    question. `note`: something to tell the model about the passages, before them."""
     parts = [f"[{n}] ({_where(p)})\n{p.get('text', '')}" for n, p in enumerate(passages, 1)]
     earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
-    note = f"{NONE_HELPS_NOTE}\n\n" if none_helps else ""
+    note = f"{note}\n\n" if note else ""
     return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}\n\n{REMINDER}"
 
 
@@ -424,6 +430,13 @@ def _strings(value, most: int) -> list[str]:
     return [v.strip() for v in value if isinstance(v, str) and v.strip()][:most]
 
 
+def _number(value) -> int | None:
+    """A positive whole number, also when the model wrote it as text."""
+    if isinstance(value, str) and value.strip().isdecimal():
+        value = int(value)
+    return value if isinstance(value, int) and 0 < value < 100_000 else None
+
+
 # ── 1. rewrite ──────────────────────────────────────────────────────────────────────
 
 
@@ -461,11 +474,12 @@ def _rewrite(
     named = {"authors": _strings(out.get("authors"), 2), "books": _strings(out.get("books"), 2)}
     kind, reply = out.get("type"), out.get("reply")
     info["type"] = kind if kind in MESSAGE_TYPES else "content"
+    if (page := _number(out.get("page"))) and named["books"]:
+        info["type"], info["page"], info["volume"] = "content", page, _number(out.get("volume"))
     if info["type"] == "book":
         info["titleWords"] = _strings(out.get("titleWords"), 6)
         info["language"] = out.get("language") if out.get("language") in ("ar", "fa") else None
-        volume = out.get("volume")
-        info["volume"] = volume if isinstance(volume, int) and volume > 0 else None
+        info["volume"] = _number(out.get("volume"))
     # a reply is only used when nothing is left to search for: a wrong "chat" would leave a real
     # question without its answer, a wrong "content" only costs a search
     if info["type"] == "distress":
@@ -809,11 +823,11 @@ def chat_models(settings: Settings) -> list[str]:
     return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
-def _answer_request(question: str, passages: list[dict], history=None, none_helps=False) -> dict:
+def _answer_request(question: str, passages: list[dict], history=None, note="") -> dict:
     if passages and passages[0].get("kind") == "book":
         system, user = BOOKS_PROMPT, build_books(question, passages, history)
     else:
-        system, user = SYSTEM_PROMPT, build_contents(question, passages, history, none_helps)
+        system, user = SYSTEM_PROMPT, build_contents(question, passages, history, note)
     return {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -855,7 +869,7 @@ def _gemini_stream(
     passages: list[dict],
     on_text,
     history=None,
-    none_helps=False,
+    note="",
 ) -> tuple[int, dict | str]:
     """Like _gemini, but every piece of the answer goes to `on_text` as Gemini writes it. The
     result has the shape of a generateContent response (the whole text in one part). A stream
@@ -865,7 +879,7 @@ def _gemini_stream(
     finish = None
     lines = _stream_lines(
         GEMINI_URL.format(model=model) + "?alt=sse",
-        _answer_request(question, passages, history, none_helps),
+        _answer_request(question, passages, history, note),
         {"x-goog-api-key": settings.gemini_api_key},
         settings.gemini_attempt_timeout,
     )
@@ -907,13 +921,13 @@ def _gemini(
     passages: list[dict],
     on_text=None,
     history=None,
-    none_helps=False,
+    note="",
 ) -> tuple[int, dict | str]:
     if on_text:
-        return _gemini_stream(settings, model, question, passages, on_text, history, none_helps)
+        return _gemini_stream(settings, model, question, passages, on_text, history, note)
     return _post(
         GEMINI_URL.format(model=model),
-        _answer_request(question, passages, history, none_helps),
+        _answer_request(question, passages, history, note),
         {"x-goog-api-key": settings.gemini_api_key},
         settings.gemini_attempt_timeout,
     )
@@ -926,7 +940,7 @@ def _generate(
     result: ChatResult,
     on_text=None,
     history=None,
-    none_helps=False,
+    note="",
 ) -> None:
     """The answer, from the first model that gives one; fills `result`. With `on_text`, the
     answer is streamed to it piece by piece (called from this thread)."""
@@ -943,7 +957,7 @@ def _generate(
     for model in models:
         t = time.monotonic()
         status, body = _gemini(
-            settings, model, question, passages, forward if on_text else None, history, none_helps
+            settings, model, question, passages, forward if on_text else None, history, note
         )
         result.attempts.append(
             {"model": model, "status": status, "ms": round((time.monotonic() - t) * 1000)}
@@ -1092,6 +1106,32 @@ async def _ask(
         say("search", "done", candidates=0, byWords=0)
         _reply(result, no_books(question, result.rewrite), say, emit)
         return
+    cited: list[dict] = []  # the page the user cited, and those around it
+    page_note = ""
+    if page := result.rewrite.get("page"):
+        t = time.monotonic()
+        found_page = await _find_page(settings, question, result.rewrite)
+        timings["pageMs"] = _ms(t)
+        cited = found_page.passages
+        search = bool(queries) or says_more(question, result.rewrite)
+        if cited:
+            page_note = (PAGE_NOTE_SEARCHED if search else PAGE_NOTE).format(
+                where=_where(cited[0])
+            )
+            if found_page.volumes > 1 and not result.rewrite["volume"] and not found_page.quoted:
+                page_note += PAGE_NOTE_VOLUMES.format(where=_where(cited[0]))
+        elif found_page.title and not search:
+            _reply(result, _no_such_page(question, page, found_page), say, emit)
+            return
+        elif found_page.title:
+            page_note = PAGE_NOTE_MISSING.format(page=page, title=found_page.title)
+        if cited and not search:
+            # only the page is asked for: nothing to search
+            result.sources = cited
+            say("search", "start")
+            say("search", "done", candidates=len(cited), byWords=0)
+            await _write_answer(settings, question, result, say, emit, history, page_note)
+            return
     # the message itself is always searched (without the named author's or book's name, if
     # the search is limited to their books)
     texts = list(dict.fromkeys([scoped_question or question, *queries]))
@@ -1124,7 +1164,7 @@ async def _ask(
     candidates = drop_front_matter(merge_candidates(found, worded), question)
     await add_authors(candidates)
     say("search", "done", candidates=len(candidates), byWords=len(worded))
-    if not candidates:
+    if not candidates and not cited:
         result.status = "no_results"
         return
 
@@ -1135,9 +1175,14 @@ async def _ask(
         passages, result.rerank = await asyncio.to_thread(_rerank, settings, asked, candidates)
         timings["rerankMs"] = result.rerank["ms"]
         say("rerank", "done", chosen=len(passages))
+    if cited:
+        have = {(p["bookId"], p["sequence"]) for p in cited}
+        others = [p for p in passages if (str(p["bookId"]), p["sequence"]) not in have]
+        passages = [*cited, *others][: settings.chat_passages]
     result.sources = passages
-    none_helps = bool((result.rerank or {}).get("noneHelps"))
-    await _write_answer(settings, question, result, say, emit, history, none_helps)
+    none_helps = (result.rerank or {}).get("noneHelps") and not cited
+    note = "\n\n".join(n for n in (page_note, NONE_HELPS_NOTE if none_helps else "") if n)
+    await _write_answer(settings, question, result, say, emit, history, note)
 
 
 def _reply(result: ChatResult, reply: str, say, emit) -> None:
@@ -1149,13 +1194,83 @@ def _reply(result: ChatResult, reply: str, say, emit) -> None:
     say("answer", "done")
 
 
-async def _write_answer(settings, question, result, say, emit, history, none_helps=False) -> None:
+# Said to the answer model with the page the user cited.
+PAGE_NOTE = (
+    "ملاحظة: طلب السائل صفحة بعينها، والمقطع [1] هو نص تلك الصفحة ({where})، ويليه آخر الصفحة التي "
+    "قبلها وأول التي بعدها للسياق إن وُجدا. ابنِ الجواب على المقطع [1]: اذكر في أول الجواب الكتاب والجزء "
+    "والصفحة، ثم بيّن معناها فكرة فكرة بلغة سهلة، ووضّح المصطلحات الصعبة."
+)
+# ... when the message also asks or quotes something, so the other passages were searched for too.
+PAGE_NOTE_SEARCHED = (
+    "ملاحظة: ذكر السائل صفحة بعينها، والمقطع [1] هو نص تلك الصفحة في طبعة المكتبة ({where})، وبقية "
+    "المقاطع من البحث عن سؤاله. إن كان في المقطع [1] ما يسأل عنه فابنِ الجواب عليه. وإن لم يكن فيه فالطبعة "
+    "مختلفة: لا تشرح تلك الصفحة، وأجب من بقية المقاطع، وبيّن في جملة أن ما نقله ليس في هذه الصفحة من طبعة "
+    "المكتبة."
+)
+PAGE_NOTE_VOLUMES = (
+    " لم يذكر السائل الجزء، وللكتاب أكثر من جزء فيه صفحة بهذا الرقم: نبّهه إلى أن هذا من {where}، "
+    "وأن له أن يحدّد جزءاً آخر."
+)
+NO_SUCH_PAGE = {
+    "ar": "وجدت في المكتبة كتاب «{title}»، لكن ليس فيه صفحة برقم {page}{range}. أرقام الصفحات تختلف من "
+    "طبعة إلى أخرى: اكتب لي جملة من الصفحة التي تريدها، أو رقم الجزء، لأبحث عنها.",
+    "fa": "کتاب «{title}» در کتابخانه هست، اما صفحه‌ای با شماره {page} ندارد{range}. شماره صفحه‌ها در "
+    "چاپ‌های مختلف فرق می‌کند: جمله‌ای از آن صفحه یا شماره جلد را بنویسید تا آن را پیدا کنم.",
+    "en": "The library has «{title}», but no page numbered {page}{range}. Page numbers differ between "
+    "editions: send me a sentence from the page, or the volume, and I will look for it.",
+}
+PAGE_RANGE = {"ar": " (صفحاته من {} إلى {})", "fa": " (صفحه‌های {} تا {})", "en": " (it has {} to {})"}
+
+
+# Said when the cited page does not exist but the rest of the message was searched for.
+PAGE_NOTE_MISSING = (
+    "ملاحظة: ذكر السائل الصفحة {page} من «{title}»، وليس في طبعة المكتبة صفحة بهذا الرقم. أجب من المقاطع، "
+    "ونبّه في جملة إلى أن أرقام الصفحات تختلف بين الطبعات."
+)
+# Words of a page request that say nothing of what is on the page.
+PAGE_WORDS = set(
+    "صفحه الصفحه صفحات الصفحات المجلد مجلد الجزء جزء الاول الثاني الثالث الرابع الخامس السادس السابع "
+    "الثامن التاسع العاشر كتاب الكتاب اشرح اشرحها اشرحلي شرح تشرح لخص لخصها تلخيص وضح وضحها فسر اريد "
+    "ممكن هذه هذا التي الذي الشيخ السيد من فضلك لو سمحت لي في عن على ما معنى".split()
+)
+MORE_WORDS = 5  # this many other words: the message quotes or asks something of its own
+
+
+def says_more(question: str, rewrite: dict) -> bool:
+    """Whether the message holds more than "book X, page N, explain it". Decided here because the
+    rewrite model at times leaves "queries" empty although the user quotes the text he looks for."""
+    from app.services.arabic import normalize
+
+    names = normalize(" ".join([*rewrite["books"], *rewrite["authors"]])).split()
+    known = PAGE_WORDS | set(names)
+    words = re.findall(r"[ء-ي]{2,}", normalize(question))
+    return sum(w not in known for w in words) >= MORE_WORDS
+
+
+async def _find_page(settings: Settings, question: str, rewrite: dict):
+    from app.db import get_sessionmaker
+    from app.services import book_pages
+
+    async with get_sessionmaker()() as session:
+        return await book_pages.find(
+            session, settings, rewrite["books"][0], rewrite["authors"], rewrite["volume"],
+            rewrite["page"], question,
+        )  # fmt: skip
+
+
+def _no_such_page(question: str, page: int, found) -> str:
+    language = _language(question)
+    span = PAGE_RANGE[language].format(*found.pages) if found.pages else ""
+    return NO_SUCH_PAGE[language].format(title=found.title, page=page, range=span)
+
+
+async def _write_answer(settings, question, result, say, emit, history, note="") -> None:
     """The last step: the answer from `result.sources` (passages or books)."""
     say("answer", "start", passages=len(result.sources))
     loop = asyncio.get_running_loop()
     on_text = (lambda piece: loop.call_soon_threadsafe(emit, {"token": piece})) if emit else None
     await asyncio.to_thread(
-        _generate, settings, question, result.sources, result, on_text, history, none_helps
+        _generate, settings, question, result.sources, result, on_text, history, note
     )
     say("answer", "done")
 

@@ -24,7 +24,8 @@ class ChatSource(BaseModel):
     sequence: int  # the page's position in the book: GET /api/books/{bookId}/pages/{sequence}
     text: str  # the passage itself (a ~220-word chunk of that page)
     score: float
-    # "meaning" (vector search), "words" (exact word search) or "catalog" (a book request)
+    # "meaning" (vector search), "words" (exact word search), "page" (the page the user cited)
+    # or "catalog" (a book request)
     foundBy: str | None = None
     # "passage", or "book": the answer recommends the book itself. `sequence` is then its first
     # page, `page` null and `text` a line about it (subject, volumes); workId is the whole title.

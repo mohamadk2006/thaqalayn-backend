@@ -1,0 +1,155 @@
+"""The exact page a chatbot user cites ("كفاية الأصول صفحة 490 اشرحها لي", "الكافي ج2 ص222"):
+found by its printed number and read from the book itself, with the pages around it.
+
+Editions number their pages differently and a title can have several, so when the message also
+quotes the page the edition whose page holds those words is taken.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from dataclasses import dataclass, field
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import Settings
+from app.models.library import Author, Book, Page, Work
+from app.services import book_finder
+from app.services.arabic import normalize
+
+MAX_WORKS = 6  # editions and namesakes of the title looked at
+MAX_READ = 24  # pages read to compare with the quoted words
+PAGE_CHARS = 6000  # of the page itself
+AROUND_CHARS = 1500  # of the end of the page before and the start of the page after
+
+
+@dataclass
+class Found:
+    passages: list[dict] = field(default_factory=list)  # the page, then the ones around it
+    title: str | None = None  # the best title match, also when it has no such page
+    pages: tuple[int, int] | None = None  # its first and last page, when they are known
+    volumes: int = 1  # how many volumes of the title have a page of this number
+    quoted: bool = False  # the message's words are on the page
+
+
+def _runs(text: str) -> set[tuple[str, ...]]:
+    words = re.findall(r"[ء-ي0-9]+", normalize(text))
+    return {tuple(words[i : i + 4]) for i in range(len(words) - 3)}
+
+
+def _text(settings: Settings, book_id: int, sequence: int) -> str | None:
+    from app.services.hadith_sources import page_parts
+
+    parts = page_parts(settings, book_id, sequence)
+    if parts is None:
+        return None
+    body, notes = parts
+    return f"{body}\n\nالهامش:\n{notes}" if notes.strip() else body
+
+
+def _choose(settings: Settings, rows: list, question: str) -> tuple[object, bool]:
+    """(the row whose page holds most of the message's words, else the first; whether any does)."""
+    asked = _runs(question)
+    if len(asked) < 3:
+        return rows[0], False
+    shared = [
+        len(asked & _runs(_text(settings, r.id, r.sequence) or "")) for r in rows[:MAX_READ]
+    ]
+    best = max(shared)
+    return (rows[shared.index(best)], True) if best >= 3 else (rows[0], False)
+
+
+def _around(settings: Settings, row, author: str | None) -> list[dict]:
+    """The page, the one before it and the one after it, as the chat's passages."""
+    out = []
+    for step in (0, -1, 1):
+        sequence = row.sequence + step
+        text = _text(settings, row.id, sequence) if sequence > 0 else None
+        if not (text or "").strip():
+            continue
+        if step == 0:
+            text = text[:PAGE_CHARS]
+        else:
+            text = text[-AROUND_CHARS:] if step < 0 else text[:AROUND_CHARS]
+        number = int(row.page_number) + step
+        out.append(
+            {
+                "id": f"p:{row.id}:{sequence}",
+                "bookId": str(row.id),
+                "title": row.title,
+                "author": author,
+                "volume": row.volume,
+                "page": str(number) if number > 0 else None,
+                "sequence": sequence,
+                "text": text,
+                "score": 0.0,
+                "foundBy": "page",
+            }
+        )
+    return out if out and out[0]["sequence"] == row.sequence else []
+
+
+async def find(
+    session: AsyncSession,
+    settings: Settings,
+    title: str,
+    authors: list[str],
+    volume: int | None,
+    page: int,
+    question: str,
+) -> Found:
+    work_ids = (await book_finder.titled(session, title, authors))[:MAX_WORKS]
+    if not work_ids:
+        return Found()
+    rank = {w: i for i, w in enumerate(work_ids)}
+    books = (
+        await session.execute(
+            select(
+                Book.id, Book.work_id, Book.volume, Book.page_first, Book.page_last, Work.title,
+                Author.name,
+            )
+            .join(Work, Work.id == Book.work_id)
+            .outerjoin(Author, Author.id == Work.author_id)
+            .where(Book.work_id.in_(work_ids), Book.is_published.is_(True))
+        )
+    ).all()  # fmt: skip
+    books = sorted(books, key=lambda b: (rank[b.work_id], b.volume or 0, b.id))
+    if volume:
+        # a title of one volume carries no number
+        books = [b for b in books if b.volume == volume or (volume == 1 and b.volume is None)]
+    if not books:
+        return Found()
+    first = books[0]
+    ends = (first.page_first, first.page_last)
+    found = Found(title=first.title, pages=ends if all(ends) else None)
+    by_id = {b.id: b for b in books}
+    rows = (
+        await session.execute(
+            select(Page.book_id, Page.sequence)
+            .where(
+                Page.book_id.in_(by_id), Page.page_number == str(page), Page.page_type == "main"
+            )
+            .order_by(Page.sequence)
+        )
+    ).all()
+    at: dict[int, int] = {}
+    for book_id, sequence in rows:
+        at.setdefault(book_id, sequence)
+    held = [_Row(b, at[b.id], str(page)) for b in books if b.id in at]
+    if not held:
+        return found
+    row, found.quoted = await asyncio.to_thread(_choose, settings, held, question)
+    if not found.quoted and row.work_id != first.work_id:
+        return found  # only a less likely book has such a page: say so rather than guess
+    found.title = row.title
+    found.volumes = sum(r.work_id == row.work_id for r in held)
+    found.passages = await asyncio.to_thread(_around, settings, row, by_id[row.id].name)
+    return found
+
+
+class _Row:
+    def __init__(self, book, sequence: int, page_number: str):
+        self.id, self.work_id, self.title = book.id, book.work_id, book.title
+        self.volume, self.sequence, self.page_number = book.volume, sequence, page_number

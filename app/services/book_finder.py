@@ -79,12 +79,9 @@ async def _works(session: AsyncSession, conditions, order, limit=PER_LIST) -> li
     return list((await session.scalars(query.order_by(*order, Work.id).limit(limit))).all())
 
 
-async def _find(session: AsyncSession, wanted: Wanted, passage_books: list[int]) -> list[int]:
-    """Work ids, best first."""
-    in_language = case((Work.language_code == (wanted.language or "ar"), 0), else_=1)
-    short = func.length(Work.title_norm)
+async def _author_ids(session: AsyncSession, names: list[str]) -> list[int]:
     author_ids: list[int] = []
-    for name in wanted.authors:
+    for name in names:
         if words := _words(name):
             found = list((await session.scalars(select(Author.id).where(_named(words)))).all())
             if len(words) > 1 and words[-1].startswith("ال"):
@@ -92,7 +89,36 @@ async def _find(session: AsyncSession, wanted: Wanted, passage_books: list[int])
                     await session.scalars(select(Author.id).where(_family_only(words[-1])))
                 ).all()
             author_ids += found
+    return author_ids
 
+
+async def titled(session: AsyncSession, title: str, authors: list[str]) -> list[int]:
+    """The works of this title, best match first: the named author's when he has one."""
+    if not (words := _words(title)):
+        return []
+    found = await _titled(session, words, authors)
+    if not found and len(words) > 2:
+        # a long title half remembered («منتهى الدراية في شرح الكفاية» for «... في توضيح الكفاية»):
+        # its first two words name it
+        found = await _titled(session, words[:2], authors)
+    return found
+
+
+async def _titled(session: AsyncSession, words: list[str], authors: list[str]) -> list[int]:
+    held = [_has_word(Work.title_norm, w) for w in words]
+    arabic = case((Work.language_code == "ar", 0), else_=1)
+    order = (_title_rank(words), arabic, func.length(Work.title_norm))
+    if author_ids := await _author_ids(session, authors):
+        if found := await _works(session, [*held, Work.author_id.in_(author_ids)], order):
+            return found
+    return await _works(session, held, order)
+
+
+async def _find(session: AsyncSession, wanted: Wanted, passage_books: list[int]) -> list[int]:
+    """Work ids, best first."""
+    in_language = case((Work.language_code == (wanted.language or "ar"), 0), else_=1)
+    short = func.length(Work.title_norm)
+    author_ids = await _author_ids(session, wanted.authors)
     lists: list[list[int]] = []
     for title in wanted.titles:
         if not (words := _words(title)):

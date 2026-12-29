@@ -501,7 +501,7 @@ def test_only_an_empty_rerank_answer_says_no_passage_helps(monkeypatch):
 
 
 def test_the_answer_model_is_told_when_no_passage_helps():
-    told = chat_service.build_contents("ما وصفة الكبسة؟", [PASSAGE], none_helps=True)
+    told = chat_service.build_contents("ما وصفة الكبسة؟", [PASSAGE], note=chat_service.NONE_HELPS_NOTE)
     plain = chat_service.build_contents("ما وصفة الكبسة؟", [PASSAGE])
     assert chat_service.NONE_HELPS_NOTE in told and chat_service.NONE_HELPS_NOTE not in plain
     assert told.index(chat_service.NONE_HELPS_NOTE) < told.index("المقاطع:")
@@ -1291,3 +1291,86 @@ def test_the_reply_when_no_book_is_found_is_in_the_users_language():
     assert chat_service.no_books("هل يوجد كتب عن الهندسة", named).startswith("لم أجد")
     assert chat_service.no_books("کتاب مهندسی می‌خواهم", named).startswith("در فهرست")
     assert chat_service.no_books("a book on engines", named).startswith("I found no book")
+
+
+def cited_page(**out):
+    return typed_reply(type="content", books=["كفاية الأصول"], authors=[], volume="0", **out)
+
+
+@pytest.mark.parametrize("queries", [[], ["مقدمة الواجب"]])
+async def test_a_cited_page_is_the_first_source(rewriting, logged, monkeypatch, queries):
+    from app.services import book_pages, chat_scope
+
+    page = {**PASSAGE, "bookId": "2136", "sequence": 90, "page": "90", "foundBy": "page"}
+    asked, sent = [], []
+
+    async def find_page(settings, question, rewrite):
+        asked.append((rewrite["books"], rewrite["volume"], rewrite["page"]))
+        return book_pages.Found([page], "كفاية الأصول", (1, 480), volumes=2)
+
+    async def resolve(session, authors, books):
+        return chat_scope.Scope()
+
+    base, _ = fake_post()
+
+    def post(url, body, headers, timeout):
+        system = (body.get("systemInstruction") or {}).get("parts", [{}])[0].get("text", "")
+        if system.startswith("You prepare searches"):
+            return cited_page(page="90", queries=queries)
+        if system:
+            sent.append(body["contents"][0]["parts"][0]["text"])
+        elif not queries:
+            raise AssertionError("nothing is searched when only the page is asked for")
+        return base(url, body, headers, timeout)
+
+    monkeypatch.setattr(chat_scope, "resolve", resolve)
+    monkeypatch.setattr(chat_service, "_find_page", find_page)
+    monkeypatch.setattr(chat_service, "_post", post)
+    body = (await _ask(rewriting, "كفاية الأصول ص 90 اشرحها")).json()
+    assert body["status"] == "ok" and asked == [(["كفاية الأصول"], None, 90)]
+    assert body["sources"][0]["bookId"] == "2136" and body["sources"][0]["foundBy"] == "page"
+    assert [s["bookId"] for s in body["sources"][1:]] == (["4407"] if queries else [])
+    assert ("وبقية المقاطع" in sent[0].replace("\n", " ")) is bool(queries)
+    assert "لم يذكر السائل الجزء" in sent[0]
+
+
+async def test_a_page_the_book_does_not_have_is_said_without_a_second_call(
+    rewriting, logged, monkeypatch
+):
+    from app.services import book_pages, chat_scope
+
+    async def find_page(settings, question, rewrite):
+        return book_pages.Found([], "كفاية الأصول", (1, 480))
+
+    async def resolve(session, authors, books):
+        return chat_scope.Scope()
+
+    calls = []
+
+    def post(url, body, headers, timeout):
+        calls.append(url)
+        return cited_page(page=490, queries=[])
+
+    monkeypatch.setattr(chat_scope, "resolve", resolve)
+    monkeypatch.setattr(chat_service, "_find_page", find_page)
+    monkeypatch.setattr(chat_service, "_post", post)
+    body = (await _ask(rewriting, "في كفاية الأصول صفحة ٤٩٠ اشرحها لي")).json()
+    assert len(calls) == 1 and body["sources"] == []
+    assert "490" in body["answer"] and "من 1 إلى 480" in body["answer"]
+
+
+@pytest.mark.parametrize(
+    "question, book, more",
+    [
+        ("في كفاية الأصول صفحة ٤٩٠ اشرحها لي", "كفاية الأصول", False),
+        ("منتهى الدراية في شرح الكفاية المجلد الأول صفحة ٤٩٠", "منتهى الدراية في شرح الكفاية", False),
+        (
+            "شرح حديث الامام علي عليه السلام من نهج البلاغة صفحه ٧٠٧ رقم الحديث ٢٧ بداية الحديث "
+            "الايمان على أربع دعائم",
+            "نهج البلاغة",
+            True,
+        ),
+    ],
+)  # fmt: skip
+def test_a_quote_beside_the_page_is_searched_for(question, book, more):
+    assert chat_service.says_more(question, {"books": [book], "authors": []}) is more
