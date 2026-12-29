@@ -9,6 +9,8 @@ private topic:
      their median stays over 2 s for 5 minutes (`SLOW_SECONDS`, `SLOW_MINUTES`).
    - **Sign-in:** "BROKEN" alert when none of the last 8 people who asked for an emailed code used
      it (`SIGNIN_PEOPLE`): the emails are not arriving, even if the provider accepted them.
+   - **Chatbot:** "BROKEN" alert as soon as the last 5 questions all failed (`CHAT_QUESTIONS`), with
+     the reason (quota, credit, overload), and "REACHED" when our own daily limit is used up.
    - **Alerts:** after 3 failing minutes; reminds every hour; says when the problem clears.
    - **Restarts:** the API or workbench container when it stops answering (at most every 15 min).
 2. **`.github/workflows/uptime.yml`, on GitHub, every 5 minutes:** the site and the API from

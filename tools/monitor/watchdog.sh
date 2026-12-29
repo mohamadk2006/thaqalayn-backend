@@ -2,7 +2,8 @@
 # Server watchdog, run every minute by cron on the production VPS (see tools/monitor/README.md).
 #
 # Checks the API, the workbench, the website, the database, Qdrant, the embedder, disk and
-# memory, whether the API is slow, and whether people can sign in with an emailed code. A check
+# memory, whether the API is slow, whether people can sign in with an emailed code, and whether
+# the chatbot answers. A check
 # that fails 3 runs in a row (3 minutes; the speed check 5) sends a push alert through ntfy,
 # then a reminder every hour while it stays down, and a "back" message when it recovers.
 # The API and the workbench are restarted when they stop answering (at most once per 15 min);
@@ -22,6 +23,7 @@ FAILS_BEFORE_ALERT=3
 SLOW_SECONDS=2     # the API counts as slow when its typical (median) answer takes longer
 SLOW_MINUTES=5     # ... for this many minutes in a row
 SIGNIN_PEOPLE=8    # sign-in counts as broken when none of the last 8 people used their code
+CHAT_QUESTIONS=5   # the chatbot counts as broken when the last 5 questions all failed
 REMIND_EVERY=3600
 RESTART_GAP=900
 
@@ -148,6 +150,49 @@ if [ -n "$signin" ]; then
     record sign-in 0 "the last $asked people who asked for a sign-in code could not use it: check the email providers (Cloudflare, Brevo) and their daily limits" 3 BROKEN
   else
     record sign-in 1 ""
+  fi
+fi
+
+# the chatbot: the last CHAT_QUESTIONS questions of the past 2 hours all failed (Gemini's quota
+# or credit is used up, Gemini is overloaded, or our search is down). Alerts at once: five
+# failures in a row are proof enough. With too few questions to judge, the last state stays.
+chat=$(timeout 20 docker exec huf6d33j3nrd4wr9mx5wn4bv psql -U thaqalayn -d thaqalayn -AtF' ' -c "
+  SELECT count(*), count(*) FILTER (WHERE status IN ('rate_limited', 'error')),
+         coalesce((array_agg(substring(error from '(?:gemini|embedder|qdrant) [0-9]+')
+                             ORDER BY id DESC))[1], 'unknown error')
+  FROM (SELECT id, status, error FROM chat_requests
+        WHERE created_at > now() - interval '2 hours'
+        ORDER BY id DESC LIMIT $CHAT_QUESTIONS) q" 2>/dev/null)
+if [ -n "$chat" ]; then
+  read -r asked failed why <<< "$chat"
+  case $why in
+    "gemini 429") why="Gemini's quota is used up (gemini 429)" ;;
+    "gemini 402") why="the Gemini credit is used up: add credit in AI Studio (gemini 402)" ;;
+    "gemini 503"|"gemini 0") why="Gemini is overloaded or too slow ($why)" ;;
+  esac
+  if [ "$failed" -lt "$asked" ]; then
+    record chatbot 1 ""
+  elif [ "$asked" -ge "$CHAT_QUESTIONS" ]; then
+    record chatbot 0 "the last $asked questions got no answer: $why" 1 BROKEN
+  fi
+fi
+
+# our own daily limit for everyone (CHAT_GLOBAL_DAILY_LIMIT, 450 unless set in Coolify; 0 = none).
+# Past it questions are refused before they are logged, so the check above cannot see it. The day
+# starts at midnight Pacific time, as in app/services/chat_limits.py.
+c=$(container_of $API_APP)
+if [ -n "$c" ]; then
+  max=$(docker exec "$c" printenv CHAT_GLOBAL_DAILY_LIMIT 2>/dev/null)
+  max=${max:-450}
+  today=$(timeout 20 docker exec huf6d33j3nrd4wr9mx5wn4bv psql -U thaqalayn -d thaqalayn -At -c "
+    SELECT count(*) FROM chat_requests WHERE created_at >=
+      date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') AT TIME ZONE 'America/Los_Angeles'" 2>/dev/null)
+  if [ -n "$today" ]; then
+    if [ "$max" -gt 0 ] && [ "$today" -ge "$max" ]; then
+      record chatbot-limit 0 "all $max questions of the day are used; new ones are refused until midnight Pacific time" 1 REACHED
+    else
+      record chatbot-limit 1 ""
+    fi
   fi
 fi
 

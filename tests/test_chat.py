@@ -4,6 +4,7 @@ No database either: the log is written through chat_service.log_request, replace
 a recorder, so these tests check what is logged without needing Postgres.
 """
 
+import datetime as dt
 import json
 
 import pytest
@@ -1141,3 +1142,24 @@ async def test_the_answer_is_given_when_the_authors_cannot_be_looked_up(monkeypa
     passages = [{"bookId": "11", "title": "كفاية الأصول"}]
     await chat_service.add_authors(passages)  # no exception
     assert "author" not in passages[0]
+
+
+@pytest.mark.parametrize(
+    "now, start, reset",
+    [
+        ("2026-12-29T07:59", "2026-12-28T08:00", "2026-12-29T08:00"),  # still Google's 28th
+        ("2026-12-29T08:00", "2026-12-29T08:00", "2026-12-30T08:00"),
+        ("2026-07-01T12:00", "2026-07-01T07:00", "2026-07-02T07:00"),  # summer time
+        ("2026-03-08T12:00", "2026-03-08T08:00", "2026-03-09T07:00"),  # a 23-hour day
+    ],
+)
+def test_the_day_is_googles(now, start, reset):
+    def at(text):
+        return dt.datetime.fromisoformat(text).replace(tzinfo=dt.UTC)
+
+    assert chat_limits.day_start(at(now)) == at(start)
+    verdict = chat_limits.decide(
+        chat_limits.Counts(day=0, minute=0, everyone=450), Settings(), at(now), busy=False
+    )
+    assert verdict.code == "service_limit" and verdict.reset_at == at(reset)
+    assert verdict.retry_after == (at(reset) - at(now)).total_seconds()

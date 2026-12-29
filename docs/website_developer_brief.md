@@ -404,7 +404,7 @@ list under the answer (book title, volume, page, the passage text, and a link th
 
 | Call | Does |
 |---|---|
-| `GET /chat/quota` | `{"limit": 10, "remaining": 6, "resetAt": "2026-10-25T00:00:00+00:00", "maxChars": 500, "blocked": null}`. Free, not counted. Call when the chat screen opens and after a refusal. `limit` 0 = no limit. `blocked` = why a question would be refused now (`daily_limit`, `service_limit`, `too_fast`, `in_progress`) or null. `resetAt` is UTC midnight: show it in the user's local time. |
+| `GET /chat/quota` | `{"limit": 10, "remaining": 6, "resetAt": "2026-10-25T07:00:00+00:00", "maxChars": 500, "blocked": null}`. Free, not counted. Call when the chat screen opens and after a refusal. `limit` 0 = no limit. `blocked` = why a question would be refused now (`daily_limit`, `service_limit`, `too_fast`, `in_progress`) or null. `resetAt` is when the day starts again (midnight Pacific time, given in UTC): show it in the user's local time. |
 | `POST /chat/stream` | Ask a question and get the answer as a live stream (5.3). Use this one. |
 | `POST /chat` | The same without streaming (waits for the whole answer, 10 to 60 s). Only as a fallback. |
 | `GET /chat/conversations?limit=30&before=<nextBefore>` | The user's chats, newest first: `{"items": [{id, title, createdAt, updatedAt}], "nextBefore": "…" or null}`. Use `nextBefore` as `before` for the next page. |
@@ -484,7 +484,7 @@ Events, in order:
               "text": "the passage", "score": 0.71, "foundBy": "meaning"}],
  "usage": {"promptTokens": 2264, "outputTokens": 187, "thoughtsTokens": 889, "totalTokens": 3340},
  "searchQueries": ["…"], "timings": {"totalMs": 18015},
- "quota": {"limit": 10, "remaining": 5, "resetAt": "2026-10-25T00:00:00+00:00"},
+ "quota": {"limit": 10, "remaining": 5, "resetAt": "2026-10-25T07:00:00+00:00"},
  "conversationId": "6f1c…", "messageId": 456}
 ```
 
@@ -535,7 +535,7 @@ makes sense. A 429 without a `code` inside an `error` event, or a 502, is a prov
 use the user's quota; offer a retry.
 
 **How limits are counted:** per signed-in user, across all their devices (so the phone and the website share
-one daily quota). A day runs from 00:00 UTC. Each question that gets an answer (or "no results") counts as
+one daily quota). A day starts at midnight Pacific time (08:00 UTC, 07:00 in summer): use `resetAt`. Each question that gets an answer (or "no results") counts as
 one; failed questions do not count against the daily quota. The numbers (10 a day, 3 a minute, 500
 characters, 40 messages a chat, 100 chats) can change on the server: always read them from `GET /chat/quota`
 (`limit`, `maxChars`) and from the responses, never hard-code them in the UI.
