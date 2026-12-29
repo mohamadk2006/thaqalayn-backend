@@ -52,3 +52,19 @@ the proxy's access log. Files in `goaccess/`; runs from `/root/goaccess` on the 
 - **History:** GoAccess keeps 30 days in `/root/goaccess/data`.
 - **Visitors:** the website is behind Cloudflare, so its visitors show Cloudflare's addresses;
   page and bot counts are right, unique-visitor counts for the website are not.
+
+## Totals for the admin statistics page (`traffic_stats.py`)
+
+`/admin/stats` (admin panel) shows requests, speed, errors, app users per day, downloads and the
+server's load. They come from `traffic_stats.py`, which reads the new lines of the access log
+every minute and writes totals to the database (`traffic_hours`, `traffic_people`,
+`traffic_errors`, `book_downloads`, `server_samples`). Addresses are only kept as salted hashes in
+its state file, for two days, to count different people; they never reach the database.
+
+- **Install:** copy it to `/root/monitor/traffic_stats.py` and add to root's crontab:
+  `* * * * * nice -n 19 /usr/bin/python3 /root/monitor/traffic_stats.py >> /root/monitor/traffic.log 2>&1`
+- **First run, once, before the crontab line:** `traffic_stats.py --backfill <older logs, oldest
+  first>` (`.gz` too) counts the days already logged.
+- **State:** `/root/monitor/traffic.state` (how far the log was read, and today's and
+  yesterday's totals). Without it the next run counts the current log again from its start and
+  replaces those days' totals with what that log holds.

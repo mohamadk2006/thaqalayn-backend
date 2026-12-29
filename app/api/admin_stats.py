@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.admin import _require_admin
 from app.config import Settings, get_settings
 from app.db import get_session
-from app.services import admin_stats
+from app.services import admin_stats, email_delivery
 
 router = APIRouter(
     prefix="/admin/stats", tags=["admin"], dependencies=[Depends(_require_admin)]
@@ -40,6 +40,20 @@ async def data(
     response.headers.update(_PRIVATE)
     numbers = await admin_stats.overview(session, settings, admin_stats.valid_tz(tz))
     return {"at": dt.datetime.now(dt.UTC), **numbers}
+
+
+@router.get("/traffic")
+async def traffic(
+    response: Response, tz: str | None = None, session: AsyncSession = Depends(get_session)
+) -> dict:
+    response.headers.update(_PRIVATE)
+    return await admin_stats.traffic(session, admin_stats.valid_tz(tz))
+
+
+@router.get("/delivery")
+async def delivery(response: Response, settings: Settings = Depends(get_settings)) -> dict:
+    response.headers.update(_PRIVATE)
+    return await email_delivery.delivery(settings)
 
 
 @router.get("/users")

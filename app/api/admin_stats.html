@@ -164,6 +164,7 @@ tbody tr:last-child td { border-bottom: 0; }
 <section class="card w4" aria-labelledby="h-mail">
   <div class="head"><h2 id="h-mail">خدمات البريد</h2><span class="small muted">اليوم (بتوقيت غرينتش)</span></div>
   <div class="meters" id="m-mail"></div>
+  <div id="m-dlv" style="margin-top:20px"></div>
 </section>
 
 <section class="card w8" aria-labelledby="h-chat">
@@ -177,6 +178,36 @@ tbody tr:last-child td { border-bottom: 0; }
   <div class="head"><h2 id="h-push">إشعارات الآيفون</h2><span class="small muted">آخر 24 ساعة</span></div>
   <div class="figures" id="f-push"></div>
   <div class="small muted" id="e-push"></div>
+</section>
+
+<section class="card w8" aria-labelledby="h-req">
+  <div class="head"><h2 id="h-req">الطلبات والسرعة</h2><span class="small muted">آخر 24 ساعة</span></div>
+  <div class="figures" id="f-req"></div>
+  <div class="chart" id="c-req"></div>
+  <div id="e-req" class="small" style="margin-top:12px"></div>
+</section>
+
+<section class="card w4" aria-labelledby="h-srv">
+  <div class="head"><h2 id="h-srv">الخادم</h2><a class="small" href="https://monitor.thaqalaynlibrary.com" target="_blank" rel="noopener">التفاصيل في Beszel</a></div>
+  <div class="meters" id="m-srv" style="margin-bottom:20px"></div>
+  <div class="chart" id="c-srv"></div>
+</section>
+
+<section class="card w6" aria-labelledby="h-app">
+  <div class="head"><h2 id="h-app">مستعملو التطبيق كل يوم</h2><span class="small muted">تقريبي</span></div>
+  <div class="figures" id="f-app"></div>
+  <div class="chart" id="c-app"></div>
+</section>
+
+<section class="card w6" aria-labelledby="h-dl">
+  <div class="head"><h2 id="h-dl">تنزيل الكتب</h2></div>
+  <div class="figures" id="f-dl"></div>
+  <div class="chart" id="c-dl"></div>
+</section>
+
+<section class="card" aria-labelledby="h-top">
+  <div class="head"><h2 id="h-top">الأكثر تنزيلاً</h2><span class="small muted">آخر 7 أيام</span></div>
+  <div class="meters" id="m-top"></div>
 </section>
 
 <section class="card" aria-labelledby="h-users">
@@ -245,10 +276,54 @@ function meter(label, used, limit, note) {
   return el("div", "meter", el("div", "row", el("h3", "", label), el("span", "num", limit ? `${n(used)} من ${n(limit)}` : n(used))),
     limit ? track : null, note ? el("p", "small muted", note) : null);
 }
+const pct = v => v == null ? "—" : (v * 100 < 0.1 && v ? "أقل من 0.1" : +(v * 100).toFixed(1)) + "%";
+const took = ms => ms == null ? "—" : ms < 1000 ? n(ms) + " م.ث" : (ms / 1000).toFixed(1) + " ث";
+const size = b => b >= 1e12 ? (b / 1e12).toFixed(1) + " TB" : b >= 1e9 ? Math.round(b / 1e9) + " GB" : Math.round(b / 1e6) + " MB";
+const SOURCES = { android: "أندرويد", ios: "آيفون", website: "الموقع", browser: "متصفحات", bot: "روبوتات", other: "أخرى" };
+function share(label, v, note, warn, bad) {
+  const b = el("i", v >= bad ? "bad" : v >= warn ? "warn" : ""); b.style.width = Math.min(100, v) + "%";
+  return el("div", "meter", el("div", "row", el("h3", "", label), el("span", "num", n(v) + "%")), el("div", "track", b), note ? el("p", "small muted", note) : null);
+}
+function legend(id, items) { $(id).append(el("p", "small muted read", ...items.map(([cls, word]) => el("span", "key", el("i", cls), word)))); }
+function traffic(t) {
+  const old = t.updated ? (Date.now() - new Date(t.updated)) / 6e4 : null;
+  if (old == null) { for (const id of ["e-req", "m-srv", "f-app", "f-dl", "m-top"]) $(id).replaceChildren(el("p", "muted small", "لم تصل أرقام من الخادم بعد.")); return; }
+  figures("f-req", [["طلب", n(t.requests)], ["الوقت المعتاد للجواب", took(t.typicalMs)], ["أبطأ من ثانيتين", pct(t.slowShare), t.slowShare > .05 ? "is-bad" : ""], ["فشلت", n(t.errors), t.requests && t.errors / t.requests > .01 ? "is-bad" : ""], ["حجم البيانات", size(t.bytes)]]);
+  chart("c-req", t.hours, "hour", ["requests"], r => `${n(r.requests)} طلب، فشل ${n(r.errors)}`);
+  $("e-req").replaceChildren(el("p", "muted", t.sources.map(s => `${SOURCES[s.name] || s.name} ${n(s.n)}`).join("، ")),
+    ...(t.failures.length ? [el("h3", "", "الطلبات التي فشلت"), ...t.failures.map(f => el("p", "", `${n(f.n)} × `, el("code", "", `${f.status} ${f.route}`)))] : []),
+    old > 5 ? el("p", "is-bad", `توقف جمع الأرقام منذ ${ago(t.updated)}.`) : "");
+  const s = t.server;
+  if (s) {
+    $("m-srv").replaceChildren(share("المعالج", s.cpu, s.steal >= 5 ? `الشركة المضيفة تحجب ${n(s.steal)}% من المعالج` : null, 70, 90), share("الذاكرة", s.memory, null, 85, 95), share("القرص", s.disk, `المتبقي ${size(s.disk_free)}`, 80, 90));
+    chart("c-srv", s.hours, "hour", ["busy", "steal"], r => `المعالج ${n(r.busy - r.steal)}%، محجوب ${n(r.steal)}%`, 100);
+    legend("c-srv", [["soft", "مستعمل"], ["", "تحجبه الشركة المضيفة"]]);
+  } else $("m-srv").replaceChildren(el("p", "is-bad small", "لا توجد أرقام من الخادم في آخر 10 دقائق."));
+  const today = t.people.at(-1), y = t.people.at(-2), all = t.people.map(r => ({ ...r, all: r.android + r.ios }));
+  figures("f-app", [["اليوم حتى الآن", n(today.android + today.ios)], ["أمس", n(y.android + y.ios)], ["أندرويد أمس", n(y.android)], ["آيفون أمس", n(y.ios)]]);
+  chart("c-app", all, "day", ["all", "ios"], r => `أندرويد ${n(r.android)}، آيفون ${n(r.ios)}`);
+  legend("c-app", [["soft", "أندرويد"], ["", "آيفون"]]);
+  $("c-app").append(el("p", "small muted read", "عدد عناوين الإنترنت المختلفة التي استعمل منها التطبيق، والأيام بتوقيت غرينتش. من يتنقل بين الواي فاي وشبكة الهاتف قد يُحسب مرتين."));
+  figures("f-dl", [["في آخر 24 ساعة", n(t.downloads)], ["في 14 يوماً", n(t.downloadDays.reduce((a, r) => a + r.n, 0))]]);
+  chart("c-dl", t.downloadDays, "day", ["n"], r => `${n(r.n)} كتاب`);
+  const most = Math.max(1, ...t.books.map(b => b.people));
+  $("m-top").replaceChildren(...(t.books.length ? t.books.map(b => { const i = el("i"); i.style.width = b.people / most * 100 + "%"; return el("div", "meter", el("div", "row", el("h3", "", b.title), el("span", "num", `${n(b.people)} شخص`)), el("div", "track", i)); }) : [el("p", "muted", "لا توجد تنزيلات.")]),
+    el("p", "small muted", "الترتيب حسب عدد الأشخاص التقريبي في كل يوم، حتى لا يرفع من ينزّل المكتبة كلها كل الكتب."));
+}
+function delivery(d) {
+  const box = $("m-dlv");
+  if (d.state === "off") { box.replaceChildren(); return; }
+  const head = el("h3", "", "ماذا حدث بعد الإرسال عبر Cloudflare");
+  if (d.state !== "ok") { box.replaceChildren(head, el("p", "small muted", d.state === "no_permission" ? "أضف صلاحية Account Analytics: Read إلى رمز Cloudflare لرؤية ما وصل وما ارتدّ." : "لم تُجب Cloudflare. ستُعاد المحاولة بعد دقائق.")); return; }
+  box.replaceChildren(head, el("p", "small muted", `آخر ${n(d.days)} أيام`),
+    ...[["استلمها بريد المستخدم", d.delivered], ["ارتدّت", d.bounced], ["رُفضت كرسالة مزعجة", d.spam], ["حالات أخرى", d.other]].filter(([, v], i) => v || i < 3).map(([w, v]) => el("div", "meter", el("div", "row", el("span", "", w), el("b", "num", n(v))))),
+    ...d.causes.map(c => el("p", "small", `${n(c.n)} × `, el("code", "", c.cause))),
+    el("p", "small muted", "الاستلام لا يعني صندوق الوارد: قد تكون الرسالة في البريد غير المرغوب فيه."));
+}
 const chosen = {};
-function chart(id, rows, unit, series, words) {
+function chart(id, rows, unit, series, words, top) {
   const at = r => { const d = new Date(r.t); return unit === "hour" ? clock.format(d) : day.format(d); };
-  const max = Math.max(1, ...rows.map(r => r[series[0]])), read = el("p", "read small muted num");
+  const max = top || Math.max(1, ...rows.map(r => r[series[0]])), read = el("p", "read small muted num");
   const slots = rows.map(r => {
     const s = el("div", "slot");
     series.forEach((k, i) => { const b = el("i", series.length > 1 && !i ? "back-bar" : ""); b.style.height = r[k] ? Math.max(2, r[k] / max * 100) + "%" : 0; s.append(b); });
@@ -312,6 +387,8 @@ async function get(path) { const r = await fetch(location.origin + path, { heade
 let busy = false;
 async function load() {
   if (busy) return; busy = true;
+  get("/admin/stats/traffic?tz=" + encodeURIComponent(tz)).then(traffic).catch(e => { console.error(e); if (!$("e-req").childNodes.length) $("e-req").textContent = "تعذّر تحميل أرقام الطلبات."; });
+  get("/admin/stats/delivery").then(delivery).catch(e => console.error(e));
   try { last = await get("/admin/stats/data?tz=" + encodeURIComponent(tz)); loadedAt = Date.now(); failing = false; draw(last); $("main").setAttribute("aria-busy", "false"); }
   catch (e) { failing = true; console.error(e); } finally { busy = false; status(); }
 }

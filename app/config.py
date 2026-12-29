@@ -120,7 +120,8 @@ class Settings(BaseSettings):
     # The interactive API docs (/docs, /redoc, /openapi.json). Set API_DOCS=false in
     # production once nobody needs them.
     api_docs: bool = True
-    # Cloudflare Email Sending: the account id and an API token with "Email Sending: Edit".
+    # Cloudflare Email Sending: the account id and an API token with "Email Sending: Edit"
+    # ("Account Analytics: Read" too, for the delivery results of /admin/stats).
     cloudflare_account_id: str = ""
     cloudflare_email_token: str = ""
     brevo_api_key: str = ""

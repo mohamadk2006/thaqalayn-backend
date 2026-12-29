@@ -12,6 +12,13 @@ from app.models.account import (
 )
 from app.models.chat import ChatConversation, ChatMessage, ChatRequest
 from app.models.push import PushBookVersion, PushDevice, PushOutbox, PushPreference, PushUserBook
+from app.models.stats import (
+    BookDownloads,
+    ServerSample,
+    TrafficError,
+    TrafficHour,
+    TrafficPeople,
+)
 from app.models.library import (
     Author,
     Book,
@@ -55,4 +62,9 @@ __all__ = [
     "Subject",
     "Work",
     "WorkSubject",
+    "BookDownloads",
+    "ServerSample",
+    "TrafficError",
+    "TrafficHour",
+    "TrafficPeople",
 ]

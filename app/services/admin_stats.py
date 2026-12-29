@@ -279,3 +279,91 @@ async def unfinished(session: AsyncSession, q: str = "", page: int = 1) -> dict:
         ORDER BY p.last_asked DESC""",
         limit=USERS_PER_PAGE, offset=(page - 1) * USERS_PER_PAGE, **params)
     return {"total": total, "page": page, "perPage": USERS_PER_PAGE, "items": items}
+
+
+# ── requests, downloads and the server (from tools/monitor/traffic_stats.py) ─────────────
+
+# upper bounds (ms) of the slots of traffic_hours.times; the same list as the collector's
+TIME_BOUNDS = (50, 100, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 10000)
+SLOW_MS = 2000
+
+
+def typical_ms(times: list[int]) -> int | None:
+    """The median of the requests counted in these slots, estimated inside its slot."""
+    total, seen = sum(times), 0
+    if not total:
+        return None
+    for i, n in enumerate(times):
+        if n and seen + n >= total / 2:
+            low = TIME_BOUNDS[i - 1] if i else 0
+            high = TIME_BOUNDS[i] if i < len(TIME_BOUNDS) else TIME_BOUNDS[-1]
+            return round(low + (high - low) * (total / 2 - seen) / n)
+        seen += n
+    return None
+
+
+async def traffic(session: AsyncSession, tz: str) -> dict:
+    """Requests to the API, whole books downloaded and the server's load. `updated` is None
+    until the collector has written once."""
+    updated = await session.scalar(text("SELECT max(at) FROM server_samples"))
+    head = (await _all(session, """
+        SELECT coalesce(sum(requests), 0)::bigint AS requests,
+               coalesce(sum(errors), 0)::bigint AS errors,
+               coalesce(sum(downloads), 0)::bigint AS downloads,
+               coalesce(sum(bytes), 0)::bigint AS bytes
+        FROM traffic_hours WHERE hour > now() - interval '1 day'"""))[0]
+    slots = await _all(session, """
+        SELECT i, sum(n)::bigint AS n
+        FROM traffic_hours, unnest(times) WITH ORDINALITY AS t(n, i)
+        WHERE hour > now() - interval '1 day' GROUP BY i ORDER BY i""")
+    times = [r["n"] for r in slots]
+    slow = sum(times[TIME_BOUNDS.index(SLOW_MS) + 1:])
+    source = "(SELECT hour AS created_at, * FROM traffic_hours)"
+    return {
+        "updated": updated, **head,
+        "typicalMs": typical_ms(times),
+        "slowShare": round(slow / sum(times), 4) if sum(times) else None,
+        "sources": await _all(session, """
+            SELECT source AS name, sum(requests)::bigint AS n FROM traffic_hours
+            WHERE hour > now() - interval '1 day' GROUP BY 1 ORDER BY 2 DESC"""),
+        "failures": await _all(session, """
+            SELECT route, status, sum(n)::bigint AS n FROM traffic_errors
+            WHERE hour > now() - interval '1 day' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 6"""),
+        "hours": await _series(
+            session, "hour", 24, tz, source,
+            "sum(x.requests)::bigint AS requests; sum(x.errors)::bigint AS errors"),
+        "downloadDays": await _series(
+            session, "day", 14, tz, source, "sum(x.downloads)::bigint AS n"),
+        "people": await _all(session, """
+            SELECT to_char(d, 'YYYY-MM-DD"T"00:00') AS t,
+                   coalesce(sum(people) FILTER (WHERE source = 'android'), 0)::bigint AS android,
+                   coalesce(sum(people) FILTER (WHERE source = 'ios'), 0)::bigint AS ios
+            FROM generate_series((now() AT TIME ZONE 'UTC')::date - 13,
+                                 (now() AT TIME ZONE 'UTC')::date, interval '1 day') d
+            LEFT JOIN traffic_people p ON p.day = d::date
+            GROUP BY d ORDER BY d"""),
+        "books": await _all(session, """
+            SELECT coalesce(b.title, '#' || t.book_id) AS title, t.downloads, t.people
+            FROM (SELECT book_id, sum(downloads)::bigint AS downloads,
+                         sum(people)::bigint AS people
+                  FROM book_downloads WHERE day > (now() AT TIME ZONE 'UTC')::date - 7
+                  GROUP BY 1 ORDER BY 3 DESC, 2 DESC, 1 LIMIT 10) t
+            LEFT JOIN books b ON b.id = t.book_id
+            ORDER BY t.people DESC, t.downloads DESC, t.book_id"""),
+        "server": await _server(session, tz),
+    }
+
+
+async def _server(session: AsyncSession, tz: str) -> dict | None:
+    now = await _all(session, """
+        SELECT round(avg(cpu)::numeric)::int AS cpu, round(avg(steal)::numeric)::int AS steal,
+               round(avg(memory)::numeric)::int AS memory, round(max(disk)::numeric)::int AS disk,
+               min(disk_free)::bigint AS disk_free
+        FROM (SELECT * FROM server_samples WHERE at > now() - interval '10 minutes'
+              ORDER BY at DESC LIMIT 5) s HAVING count(*) > 0""")
+    if not now:
+        return None
+    return {**now[0], "hours": await _series(
+        session, "hour", 24, tz, "(SELECT at AS created_at, * FROM server_samples)",
+        "round(avg(x.cpu + x.steal)::numeric)::int AS busy;"
+        " round(avg(x.steal)::numeric)::int AS steal")}
