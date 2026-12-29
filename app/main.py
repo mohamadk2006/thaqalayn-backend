@@ -20,7 +20,9 @@ from app import __version__
 from app.api import (
     account,
     admin,
+    admin_announcements,
     admin_stats,
+    announcements,
     books,
     catalog_sync,
     chat,
@@ -188,11 +190,13 @@ def create_app() -> FastAPI:
     app.include_router(hadith.router, prefix="/api")
     app.include_router(conversations.router, prefix="/api")
     app.include_router(push.router, prefix="/api")
+    app.include_router(announcements.router, prefix="/api")
     app.include_router(account.router, prefix="/api")
     app.include_router(sync.router, prefix="/api")
     errors.register(app)
     app.include_router(admin.router)
     app.include_router(admin_stats.router)
+    app.include_router(admin_announcements.router)
     return app
 
 
