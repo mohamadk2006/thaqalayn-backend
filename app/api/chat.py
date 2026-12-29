@@ -137,6 +137,8 @@ def source_list(result) -> list[ChatSource]:
             text=p.get("text") or "",
             score=p.get("score") or 0.0,
             foundBy=p.get("foundBy"),
+            kind=p.get("kind") or "passage",
+            workId=p.get("workId"),
         )
         for n, p in enumerate(result.sources, 1)
     ]

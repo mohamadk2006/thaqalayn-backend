@@ -190,6 +190,8 @@ async def test_answer_with_sources_usage_and_log(app, logged, monkeypatch):
         "text": PASSAGE["text"],
         "score": 0.7123,
         "foundBy": "meaning",
+        "kind": "passage",
+        "workId": None,
     }
     assert body["usage"] == {
         "promptTokens": 900,
@@ -1207,7 +1209,6 @@ async def test_a_greeting_is_answered_without_a_search_or_a_second_call(
     "out",
     [
         {"type": "content", "reply": "جواب من عندي", "queries": ["فضل الصبر"]},
-        {"type": "book", "reply": "تفضل", "queries": []},
         {"type": "chat", "reply": "أهلاً", "queries": ["فضل الصبر"]},  # it found what to search
         {"type": "chat", "reply": " ", "queries": []},
         {"type": "other", "reply": "أهلاً", "queries": []},
@@ -1244,3 +1245,49 @@ async def test_distress_gets_the_written_reply_and_no_search(
     body = (await _ask(rewriting, message)).json()
     assert body["answer"] == (chat_service.DISTRESS_REPLY if fixed else "Please talk to someone.")
     assert body["sources"] == [] and len(urls) == 1
+
+
+@pytest.mark.parametrize("has_books", [True, False])
+async def test_a_book_request_is_answered_from_the_catalogue_only(
+    rewriting, logged, monkeypatch, has_books
+):
+    book = {
+        "kind": "book", "bookId": "4541", "workId": "4662", "title": "التوحيد", "sequence": 1,
+        "author": "الشيخ الصدوق", "volume": None, "text": "عدد الأجزاء: 2", "foundBy": "catalog",
+    }  # fmt: skip
+    asked = []
+
+    async def find_books(settings, question, rewrite):
+        asked.append((rewrite["books"], rewrite["authors"], rewrite["volume"]))
+        return [book] if has_books else []
+
+    systems = []
+
+    def post(url, body, headers, timeout):
+        systems.append(body["systemInstruction"]["parts"][0]["text"])
+        if len(systems) == 1:
+            return typed_reply(
+                type="book", books=["التوحيد"], authors=["الشيخ الصدوق"], volume=0, titleWords=[]
+            )
+        assert "[1] التوحيد — الشيخ الصدوق (عدد الأجزاء: 2)" in (
+            body["contents"][0]["parts"][0]["text"]
+        )
+        return 200, GEMINI_OK
+
+    monkeypatch.setattr(chat_service, "_find_books", find_books)
+    monkeypatch.setattr(chat_service, "_post", post)
+    body = (await _ask(rewriting, "اريد كتاب التوحيد للشيخ الصدوق")).json()
+    assert body["status"] == "ok" and asked == [(["التوحيد"], ["الشيخ الصدوق"], None)]
+    if has_books:
+        assert systems[1] == chat_service.BOOKS_PROMPT
+        source = body["sources"][0]
+        assert (source["kind"], source["workId"], source["sequence"]) == ("book", "4662", 1)
+    else:  # never the books' pages: they name books the library does not have
+        assert len(systems) == 1 and body["sources"] == [] and "«التوحيد»" in body["answer"]
+
+
+def test_the_reply_when_no_book_is_found_is_in_the_users_language():
+    named = {"books": [], "authors": []}
+    assert chat_service.no_books("هل يوجد كتب عن الهندسة", named).startswith("لم أجد")
+    assert chat_service.no_books("کتاب مهندسی می‌خواهم", named).startswith("در فهرست")
+    assert chat_service.no_books("a book on engines", named).startswith("I found no book")

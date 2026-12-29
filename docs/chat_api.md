@@ -43,6 +43,13 @@ X-App-Version: 1.4.0           (optional, max 32 chars)
 - `status: "ok"` with `sources: []`: a greeting, a question about the app, or a message of distress,
   answered in a few lines without searching the books. Show the answer with no sources section. In
   the stream there is no `search` step: `rewrite`, then `answer` with `passages: 0` and one `token`.
+- `sources[].kind`: `"passage"` (a page the answer quotes), or `"book"` when the user asked for books
+  ("أريد كتاباً عن الموت", "كتاب التوحيد للصدوق"). A book source is a real book of the library that the
+  answer recommends as `[n]`: `bookId` (the first volume, or the volume asked for) with `sequence` 1 opens
+  its first page; `workId` is the whole title (`GET /api/works/{workId}` lists its volumes); `page` is
+  null; `text` is a line about it (subject, volumes, the author's death); `foundBy` is `"catalog"`. An app
+  that ignores `kind` still works. One that knows it can show the cited books as cards with an
+  "open" button. Up to 15 come; show only those the answer cites.
 - `id`: the server's log entry for this question (useful when reporting a bad answer).
 
 ## Errors

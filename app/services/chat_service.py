@@ -109,10 +109,13 @@ theology, ethics.
 
 First decide the "type" of the message:
 - "content": it asks about anything a book could answer or mention: religion, history, a person,
-  a ruling, a verse, a text to explain, a word, a book's content. ALSO a bare topic, name or book
-  title ("سفيان الثوري", "الكافي", "لبس ازرار ذهب"), a line of poetry or a pasted text, an
+  a ruling, a verse, a text to explain, a word, a book's content. ALSO a bare topic or person
+  ("سفيان الثوري", "لبس ازرار ذهب"), a line of poetry or a pasted text, an
   instruction about the earlier answer ("اختصر", "ترجمه", "أعطني المصدر").
-- "book": it wants a book itself: to find, open, read, download or be recommended one.
+- "book": it wants books themselves: to find, open, read or download one, to know whether the
+  library has it, to be recommended some, an author's books, the commentaries on a book, or only a
+  book's title ("الكافي"). NOT when it asks what a book says ("تفسير سورة الفجر من مجمع البيان",
+  "أعطني حديثاً من كتاب الكافي", "ما رأي الكتب الشيعية في..." are "content").
 - "chat": only a greeting, thanks, a goodbye, small talk, or an announcement without a question
   yet ("كيف حالك", "شكراً", "لدي سؤال").
 - "help": about this assistant, the app or the website: how to use it, its limits, a problem with
@@ -136,7 +139,21 @@ do not answer, say you do not have that information and that the library's team 
 - You answer in the language of the question. You read text only: no pictures or files.
 - You cannot open, download, change or delete books, files or notes; the user does that in the app.
 - Each user has a limited number of questions a day; the app shows how many are left.
-For "content" and "book", "reply" is "" and two searches run on what you write:
+For "book", "reply" is "", and the library's catalogue is searched with what you write (leave
+"keywords" empty):
+- "books": the titles the user names, without "كتاب" ("التوحيد", "بحار الأنوار"); corrected when
+  misspelled or half remembered ("كتاب الخميني الحكومة" → "الحكومة الإسلامية").
+- "authors": the authors the user names, by their usual name ("الشيخ الصدوق", "مرتضى مطهري").
+- "titleWords": when no title is named, up to 6 single words or two-word phrases that TITLES of
+  fitting books hold, the best first (about death: "الموت", "المعاد", "البرزخ", "الآخرة"; a Shia
+  beginner: "عقائد الإمامية", "أصول العقائد", "الأخلاق", "سيرة"; commentaries on الكفاية: "شرح
+  الكفاية", "حاشية الكفاية", "الكفاية").
+- "queries": when no title or author is named, one text on the topic; else empty.
+- "language": "ar" or "fa" when the user asks for that language, else "".
+- "volume": the volume number when the user asks for one, else 0.
+In a follow-up ("open it", "are these books here?") name the books the conversation is about.
+
+For "content", "reply" is "" and two searches run on what you write:
 
 1. A semantic (vector) search. Every book is cut into passages of about 220 words, diacritics
 removed, and each passage is embedded with BGE-M3 (a multilingual dense embedding model, 1024
@@ -180,7 +197,27 @@ second one?", "explain more", "and in fiqh?"): write the queries and keywords so
 on its own, naming the topic, person or book the conversation is about.
 
 Return only JSON:
-{"type": "content", "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."], "books": ["..."]}"""
+{"type": "content", "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."],
+"books": ["..."], "titleWords": ["..."], "language": "", "volume": 0}"""
+
+
+BOOKS_PROMPT = """أنت أمين مكتبة الثقلين، وهي مكتبة كتب إسلامية شيعية فيها أيضاً كتب لأهل السنة وغيرهم.
+يطلب السائل كتاباً أو كتباً، وتُعطى قائمة مرقّمة من فهرس المكتبة: العنوان والمؤلف والقسم. كل كتاب فيها
+موجود في المكتبة ويُفتح بالضغط على رقمه.
+- لا تذكر كتاباً ليس في القائمة، ولا تنسب كتاباً إلى غير مؤلفه المذكور فيها، ولو كنت تعرف كتباً أخرى.
+- اكتب بعد كل كتاب تذكره رقمه بين معقوفين، مثل: **التوحيد** للشيخ الصدوق [1].
+- إذا طلب كتاباً بعينه وكان في القائمة فابدأ به في أول جملة، ثم اذكر ما يتصل به إن كان مفيداً، كطبعة أو
+  شرح أو ترجمة له. وإن لم يكن فيها فقل إنك لم تجده في فهرس المكتبة، ثم اذكر الأقرب إليه إن وُجد.
+- إذا طلب كتباً في موضوع أو لمؤلف فاختر الأنسب له، من ثلاثة إلى ثمانية ما لم يطلب عدداً، ورتّبها من
+  الأنسب. ولا تذكر كتاباً لا يناسب طلبه لمجرد أن في عنوانه كلمة مشابهة. وإن لم يناسبه شيء فقل ذلك.
+- عرّف كل كتاب بجملة قصيرة طبيعية من عندك: ما موضوعه وكيف يتصل بما طلبه السائل، مثل «في أصول العقيدة
+  الشيعية، وبها يحسن أن تبدأ» أو «في تهذيب النفس». لا تنسخ اسم القسم كما هو. وأنت لا ترى الكتاب نفسه: فلا
+  تقل إنه سهل أو مختصر أو عصري أو مشهور، ولا تختلق فصولاً أو مزايا أو تواريخ.
+- إذا كان السائل مبتدئاً فرتّب له الكتب بحسب ما يُبدأ به من الموضوعات: العقائد، ثم السيرة، ثم الأخلاق.
+- إن كانت الكتب لا تخصّ الموضوع المطلوب فقل إنك لم تجد في المكتبة كتباً فيه، ولا تعرضها بدلاً منه.
+- الأصل كتب الشيعة وباللغة العربية، إلا إذا طلب غير ذلك. وإذا ذكرت كتاباً لأهل السنة أو بالفارسية فبيّن ذلك.
+- لا تقل «القائمة» ولا «الفهرس المعطى»: السائل لا يراها. لا تبدأ بتحية ولا تختم بعرض للمساعدة.
+- أجب بلغة السؤال، وبتنسيق Markdown واضح."""
 
 
 RERANK_PROMPT = """You choose passages for answering a question from a library of classical
@@ -202,6 +239,30 @@ DISTRESS_REPLY = """يؤلمني أن تمرّ بهذا الشعور، وأقد�
 تشعر به كما هو. وإذا خطر لك أن تؤذي نفسك فاتصل فوراً برقم الطوارئ في بلدك، ولا تبقَ وحدك.
 
 قال تعالى: ﴿لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ﴾ [الزمر: 53]، وقال: ﴿فَإِنَّ مَعَ الْعُسْرِ يُسْرًا﴾ [الشرح: 5]."""
+
+
+# Said when the catalogue holds nothing for a book request. By us, not a model: from the books'
+# pages a model offered the titles an encyclopedia mentions as if the library had them.
+NO_BOOKS = {
+    "ar": "لم أجد في فهرس المكتبة كتاباً يطابق طلبك{what}. قد يكون مسجّلاً باسم آخر، فجرّب كلمة أخرى "
+    "من العنوان أو اسم المؤلف المشهور.",
+    "fa": "در فهرست کتابخانه کتابی مطابق درخواست شما{what} نیافتم. ممکن است با نام دیگری ثبت شده "
+    "باشد؛ واژه دیگری از عنوان یا نام مشهور نویسنده را امتحان کنید.",
+    "en": "I found no book in the library's catalogue that matches your request{what}. It may be "
+    "listed under another name: try another word of the title or the author's usual name.",
+}
+
+
+def _language(text: str) -> str:
+    """"ar", "fa" or "en" (any other script), by the letters."""
+    if re.search(r"[پچژگکی]", text):
+        return "fa"
+    return "ar" if re.search(r"[ء-ي]", text) else "en"
+
+
+def no_books(question: str, rewrite: dict) -> str:
+    named = [*rewrite["books"], *rewrite["authors"]]
+    return NO_BOOKS[_language(question)].format(what=f" («{named[0]}»)" if named else "")
 
 
 class ChatUnavailable(Exception):
@@ -283,6 +344,16 @@ REMINDER = (
     "(تذكير: ابدأ بالجواب نفسه ثم فصّل. لا تذكر «المقاطع» ولا «المصادر المذكورة»: "
     "سمِّ الكتاب أو المؤلف.)"
 )
+
+
+def build_books(question: str, books: list[dict], history=None) -> str:
+    """The user turn for a book request: the earlier turns, the books found, the request."""
+    lines = [
+        f"[{n}] {_where(b)}" + (f" ({b['text']})" if b.get("text") else "")
+        for n, b in enumerate(books, 1)
+    ]
+    earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
+    return f"{earlier}الكتب:\n" + "\n".join(lines) + f"\n\nالطلب: {question}"
 
 
 def build_contents(question: str, passages: list[dict], history=None, none_helps=False) -> str:
@@ -390,11 +461,15 @@ def _rewrite(
     named = {"authors": _strings(out.get("authors"), 2), "books": _strings(out.get("books"), 2)}
     kind, reply = out.get("type"), out.get("reply")
     info["type"] = kind if kind in MESSAGE_TYPES else "content"
+    if info["type"] == "book":
+        info["titleWords"] = _strings(out.get("titleWords"), 6)
+        info["language"] = out.get("language") if out.get("language") in ("ar", "fa") else None
+        volume = out.get("volume")
+        info["volume"] = volume if isinstance(volume, int) and volume > 0 else None
     # a reply is only used when nothing is left to search for: a wrong "chat" would leave a real
     # question without its answer, a wrong "content" only costs a search
     if info["type"] == "distress":
-        arabic = re.search(r"[ء-ي]", question) and not re.search(r"[پچژگکی]", question)
-        info["reply"] = DISTRESS_REPLY if arabic or not reply else str(reply).strip()
+        info["reply"] = DISTRESS_REPLY if _language(question) == "ar" or not reply else str(reply).strip()
         queries, keywords, named = [], [], {}
     elif info["type"] in ("chat", "help") and isinstance(reply, str) and not (queries or keywords):
         info["reply"] = reply.strip()
@@ -735,14 +810,13 @@ def chat_models(settings: Settings) -> list[str]:
 
 
 def _answer_request(question: str, passages: list[dict], history=None, none_helps=False) -> dict:
+    if passages and passages[0].get("kind") == "book":
+        system, user = BOOKS_PROMPT, build_books(question, passages, history)
+    else:
+        system, user = SYSTEM_PROMPT, build_contents(question, passages, history, none_helps)
     return {
-        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": build_contents(question, passages, history, none_helps)}],
-            }
-        ],
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": user}]}],
         # thinking counts against this limit: at 2048, a model that thought for 1,967
         # tokens was cut off after 77 tokens of answer, mid-sentence
         "generationConfig": {"temperature": 0.3, "maxOutputTokens": ANSWER_MAX_TOKENS},
@@ -929,6 +1003,36 @@ def _ms(t: float) -> int:
     return round((time.monotonic() - t) * 1000)
 
 
+FEW_BOOKS = 4  # fewer found by title: the search by meaning is asked too
+
+
+async def _find_books(settings: Settings, question: str, rewrite: dict) -> list[dict]:
+    """The catalogue's books for a book request, as sources; [] when nothing fits."""
+    from app.db import get_sessionmaker
+    from app.services import book_finder
+
+    wanted = book_finder.Wanted(
+        titles=rewrite["books"],
+        authors=rewrite["authors"],
+        topics=rewrite["titleWords"],
+        language=rewrite["language"],
+        volume=rewrite["volume"],
+    )
+    async with get_sessionmaker()() as session:
+        books = await book_finder.find(session, wanted)
+    if len(books) >= FEW_BOOKS or wanted.titles or wanted.authors:
+        return books
+    # few titles name the topic: also the books whose pages speak of it
+    try:
+        vectors = await asyncio.to_thread(_embed, settings, [question, *rewrite["queries"]])
+        near = await asyncio.to_thread(_search, settings, vectors, 40)
+    except Exception:  # noqa: BLE001 -- the titles alone can still answer
+        logging.getLogger(__name__).warning("book request: no search by meaning", exc_info=True)
+        return books
+    async with get_sessionmaker()() as session:
+        return await book_finder.find(session, wanted, [int(p["bookId"]) for p in near])
+
+
 async def _ask(
     settings: Settings, question: str, result: ChatResult, emit=None, history=None
 ) -> None:
@@ -949,7 +1053,8 @@ async def _ask(
             _rewrite, settings, question, history
         )
         timings["rewriteMs"] = result.rewrite["ms"]
-        if named.get("authors") or named.get("books"):
+        is_book = result.rewrite.get("type") == "book"
+        if not is_book and (named.get("authors") or named.get("books")):
             async with get_sessionmaker()() as session:
                 scope = await chat_scope.resolve(session, named["authors"], named["books"])
             result.rewrite["scope"] = scope.info()
@@ -972,11 +1077,20 @@ async def _ask(
         )
     if reply := result.rewrite.get("reply"):
         # a greeting or a question about the app: answered already, no books and no second call
-        result.answer, result.status, result.model = reply, "ok", result.rewrite["model"]
-        say("answer", "start", passages=0)
-        if emit:
-            emit({"token": reply})
-        say("answer", "done")
+        _reply(result, reply, say, emit)
+        return
+    if result.rewrite.get("type") == "book":
+        say("search", "start")
+        t = time.monotonic()
+        books = await _find_books(settings, question, result.rewrite)
+        timings["searchMs"] = _ms(t)
+        if books:
+            say("search", "done", candidates=len(books), byWords=0)
+            result.sources = books
+            await _write_answer(settings, question, result, say, emit, history)
+            return
+        say("search", "done", candidates=0, byWords=0)
+        _reply(result, no_books(question, result.rewrite), say, emit)
         return
     # the message itself is always searched (without the named author's or book's name, if
     # the search is limited to their books)
@@ -1022,18 +1136,26 @@ async def _ask(
         timings["rerankMs"] = result.rerank["ms"]
         say("rerank", "done", chosen=len(passages))
     result.sources = passages
-    say("answer", "start", passages=len(passages))
+    none_helps = bool((result.rerank or {}).get("noneHelps"))
+    await _write_answer(settings, question, result, say, emit, history, none_helps)
+
+
+def _reply(result: ChatResult, reply: str, say, emit) -> None:
+    """An answer that needs no second model call, told like any other."""
+    result.answer, result.status, result.model = reply, "ok", result.rewrite["model"]
+    say("answer", "start", passages=0)
+    if emit:
+        emit({"token": reply})
+    say("answer", "done")
+
+
+async def _write_answer(settings, question, result, say, emit, history, none_helps=False) -> None:
+    """The last step: the answer from `result.sources` (passages or books)."""
+    say("answer", "start", passages=len(result.sources))
     loop = asyncio.get_running_loop()
     on_text = (lambda piece: loop.call_soon_threadsafe(emit, {"token": piece})) if emit else None
     await asyncio.to_thread(
-        _generate,
-        settings,
-        question,
-        passages,
-        result,
-        on_text,
-        history,
-        bool((result.rerank or {}).get("noneHelps")),
+        _generate, settings, question, result.sources, result, on_text, history, none_helps
     )
     say("answer", "done")
 
