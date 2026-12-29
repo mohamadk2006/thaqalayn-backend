@@ -1374,3 +1374,23 @@ async def test_a_page_the_book_does_not_have_is_said_without_a_second_call(
 )  # fmt: skip
 def test_a_quote_beside_the_page_is_searched_for(question, book, more):
     assert chat_service.says_more(question, {"books": [book], "authors": []}) is more
+
+
+@pytest.mark.parametrize("status, added", [(200, True), (500, False)])
+async def test_a_living_marjas_ruling_ends_with_check_his_website(
+    rewriting, logged, monkeypatch, status, added
+):
+    from app.services import chat_scope, scholars
+
+    async def resolve(session, authors, books):
+        known = scholars.meant("السيستاني")
+        return chat_scope.Scope([11], [5], authors=[known[0].name], meant={"السيستاني": known})
+
+    hits = [{**PASSAGE, "sequence": n, "text": f"مقطع {n}"} for n in (1, 2, 3)]
+    post, _ = fake_post(status, hits=hits, rewrite=rewrite_reply(authors=["السيستاني"]))
+    monkeypatch.setattr(chat_scope, "resolve", resolve)
+    monkeypatch.setattr(chat_service, "_post", post)
+    r = await _ask(rewriting, "ما حكم التدخين عند السيستاني؟")
+    answer = logged[0]["result"].answer or ""
+    assert answer.endswith(scholars.CHECK_RULING["ar"]) is added
+    assert (r.json().get("answer") == answer) if added else not answer

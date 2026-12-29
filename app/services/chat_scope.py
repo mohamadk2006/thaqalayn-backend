@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import search_service
+from app.services import scholars, search_service
 from app.services.arabic import normalize
 
 MAX_AUTHORS = 6  # a name matching more authors than this is too ambiguous
@@ -49,6 +49,10 @@ class Scope:
     authors: list[str] = field(default_factory=list)  # the library's names that matched
     works: list[str] = field(default_factory=list)
     ignored: list[str] = field(default_factory=list)  # asked for, but no clear match
+    # the well-known scholars meant by the names in the message (see scholars.py)
+    meant: dict[str, list[scholars.Scholar]] = field(default_factory=dict)
+    # a name several scholars share: each one's books, searched apart so that none is crowded out
+    groups: list[list[int]] = field(default_factory=list)
     fallback: bool = False  # the limited search found too little, so the whole library was used
 
     def info(self) -> dict:
@@ -56,6 +60,7 @@ class Scope:
             "authors": self.authors,
             "works": self.works,
             "ignored": self.ignored,
+            "meant": {name: [s.name for s in found] for name, found in self.meant.items()},
             "books": len(self.book_ids) if self.book_ids is not None else None,
             "fallback": self.fallback,
         }
@@ -109,9 +114,18 @@ async def _match(session, table: str, column: str, label: str, name: str, most: 
 
 
 async def resolve(session: AsyncSession, authors: list[str], books: list[str]) -> Scope:
+    from app.services import book_finder  # it reads TITLES from this module
+
     scope = Scope()
     for name in authors:
+        known = scholars.meant(name)
+        if ids := await scholars.author_ids(session, known):
+            scope.author_ids += ids
+            scope.authors += [s.name for s in known]
+            scope.meant[name] = known
+            continue
         rows = await _match(session, "authors", "name_norm", "name", name, MAX_AUTHORS)
+        rows = rows or await book_finder.named_authors(session, name, MAX_AUTHORS)
         if rows:
             scope.author_ids += [r[0] for r in rows]
             scope.authors += [r[1] for r in rows]
@@ -130,4 +144,43 @@ async def resolve(session: AsyncSession, authors: list[str], books: list[str]) -
             author_ids=sorted(set(scope.author_ids)) or None,
             work_ids=sorted(set(scope.work_ids)) or None,
         )
+    if not scope.work_ids and any(len(known) > 1 for known in scope.meant.values()):
+        apart = [[s] for known in scope.meant.values() for s in known]
+        ids = [await scholars.author_ids(session, one) for one in apart]
+        ids.append([i for i in scope.author_ids if not any(i in group for group in ids)])
+        for group in ids:
+            if group:
+                books_of = await search_service.filtered_book_ids(session, author_ids=group)
+                if books_of:
+                    scope.groups.append(books_of)
     return scope
+
+
+def _family_names(scope: Scope, asked: list[str]) -> set[str]:
+    names = [*asked, *scope.authors, *(s.name for known in scope.meant.values() for s in known)]
+    names = [re.sub(r"\(.*?\)", "", n) for n in names]
+    return {core(n).split()[-1].removeprefix("ال") for n in names if core(n).strip()}
+
+
+def about_them(scope: Scope, asked: list[str], passages: list[dict]) -> list[dict]:
+    """The passages that are in the named authors' books or mention one of them by family name:
+    an exact word found in someone else's book says nothing of what the named author thinks."""
+    books, families = {str(b) for b in scope.book_ids or []}, _family_names(scope, asked)
+    return [
+        p
+        for p in passages
+        if str(p["bookId"]) in books
+        or any(f in normalize(p.get("text") or "") for f in families if len(f) > 2)
+    ]
+
+
+def others_note(scope: Scope, passages: list[dict]) -> str:
+    """Tells the answer model which passages are from books of other authors than the named."""
+    books = {str(b) for b in scope.book_ids or []}
+    others = [f"[{i}]" for i, p in enumerate(passages, 1) if str(p["bookId"]) not in books]
+    if not scope.author_ids or not others:
+        return ""
+    return (
+        f"تنبيه: المقاطع {' '.join(others)} من كتب مؤلفين آخرين، لا من كتب من سأل عنه السائل: لا تنسب ما "
+        "فيها إليه إلا إذا صرّح المقطع بأنه رأيه أو قوله، وعندئذ قل إن فلاناً نقله عنه."
+    )

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.models.library import Author, Book, Work
+from app.services import scholars
 from app.services.arabic import normalize
 from app.services.chat_scope import TITLES, core
 
@@ -82,7 +83,10 @@ async def _works(session: AsyncSession, conditions, order, limit=PER_LIST) -> li
 async def _author_ids(session: AsyncSession, names: list[str]) -> list[int]:
     author_ids: list[int] = []
     for name in names:
-        if words := _words(name):
+        # a well-known scholar («العراقي», «يوسف البحراني») is found by the table of them
+        if known := await scholars.author_ids(session, scholars.meant(name), translations=True):
+            author_ids += known
+        elif words := _words(name):
             found = list((await session.scalars(select(Author.id).where(_named(words)))).all())
             if len(words) > 1 and words[-1].startswith("ال"):
                 found += (
@@ -90,6 +94,16 @@ async def _author_ids(session: AsyncSession, names: list[str]) -> list[int]:
                 ).all()
             author_ids += found
     return author_ids
+
+
+async def named_authors(session: AsyncSession, name: str, most: int) -> list[tuple[int, str]]:
+    """The authors with this full name, middle names aside; [] for one word, or too many."""
+    words = _words(name)
+    if len(words) < 2:
+        return []
+    query = select(Author.id, Author.name).where(_named(words)).limit(most + 1)
+    rows = [tuple(r) for r in (await session.execute(query)).all()]
+    return rows if len(rows) <= most else []
 
 
 async def titled(session: AsyncSession, title: str, authors: list[str]) -> list[int]:

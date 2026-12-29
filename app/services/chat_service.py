@@ -30,6 +30,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from itertools import zip_longest
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -189,6 +190,8 @@ Examples (message → authors / books / queries):
 - "آراء السيد مرتضى العسكري بأم المؤمنين عائشة" → authors ["السيد مرتضى العسكري"], queries
   ["موقف وأقوال في أم المؤمنين عائشة", "أدوار عائشة وما روي عنها وموقفها من عثمان وعلي"],
   keywords [].
+- "ما رأي النائيني في الترتب؟", "الوجود الزعمي عند العراقي" → authors ["النائيني"], ["العراقي"]:
+  a scholar's short name counts, written exactly as the user wrote it, never completed by you.
 - "ما أحاديث الصبر في الكافي؟" → books ["الكافي"], queries about patience in hadith.
 - "ماذا قال الإمام الصادق عن الصبر؟" → authors [] and books [] (the Imam is the topic).
 
@@ -1053,7 +1056,7 @@ async def _ask(
     """Runs the pipeline. `emit(event)` (optional, called on the event loop) is told each
     step as it starts and ends: {"step", "state": "start"|"done", ...details}."""
     from app.db import get_sessionmaker
-    from app.services import chat_scope
+    from app.services import chat_scope, scholars
 
     def say(step: str, state: str, **details) -> None:
         if emit:
@@ -1141,9 +1144,23 @@ async def _ask(
         vectors = await asyncio.to_thread(_embed, settings, texts)
         timings["embedMs"] = _ms(t)
         t = time.monotonic()
-        found = await asyncio.to_thread(
-            _search, settings, vectors, settings.chat_candidates, scope.book_ids if scope else None
-        )
+        if scope and len(scope.groups) > 1:
+            lists = await asyncio.gather(
+                *(
+                    asyncio.to_thread(_search, settings, vectors, settings.chat_candidates, books)
+                    for books in scope.groups
+                )
+            )
+            found = [p for turn in zip_longest(*lists) for p in turn if p]
+            found = found[: settings.chat_candidates]
+        else:
+            found = await asyncio.to_thread(
+                _search,
+                settings,
+                vectors,
+                settings.chat_candidates,
+                scope.book_ids if scope else None,
+            )
         if scope and scope.book_ids and len(found) < MIN_SCOPED_HITS:
             # the named author or book holds too little: search the whole library instead
             scope.fallback = True
@@ -1161,6 +1178,8 @@ async def _ask(
     found, (worded, result.words) = await asyncio.gather(meaning(), words_task)
     if result.words:
         timings["wordMs"] = result.words["ms"]
+    if scope and scope.author_ids and not scope.fallback:
+        worded = chat_scope.about_them(scope, named["authors"], worded)
     candidates = drop_front_matter(merge_candidates(found, worded), question)
     await add_authors(candidates)
     say("search", "done", candidates=len(candidates), byWords=len(worded))
@@ -1181,8 +1200,14 @@ async def _ask(
         passages = [*cited, *others][: settings.chat_passages]
     result.sources = passages
     none_helps = (result.rerank or {}).get("noneHelps") and not cited
-    note = "\n\n".join(n for n in (page_note, NONE_HELPS_NOTE if none_helps else "") if n)
-    await _write_answer(settings, question, result, say, emit, history, note)
+    notes = [page_note, NONE_HELPS_NOTE if none_helps else ""]
+    if scope:
+        notes += [scholars.note(scope.meant), chat_scope.others_note(scope, passages)]
+    note = "\n\n".join(n for n in notes if n)
+    ending = ""
+    if scope and scholars.asks_todays_ruling(" ".join([question, *queries]), scope.meant):
+        ending = scholars.CHECK_RULING[_language(question)]
+    await _write_answer(settings, question, result, say, emit, history, note, ending)
 
 
 def _reply(result: ChatResult, reply: str, say, emit) -> None:
@@ -1264,14 +1289,21 @@ def _no_such_page(question: str, page: int, found) -> str:
     return NO_SUCH_PAGE[language].format(title=found.title, page=page, range=span)
 
 
-async def _write_answer(settings, question, result, say, emit, history, note="") -> None:
-    """The last step: the answer from `result.sources` (passages or books)."""
+async def _write_answer(
+    settings, question, result, say, emit, history, note="", ending=""
+) -> None:
+    """The last step: the answer from `result.sources` (passages or books). `ending`: a last
+    line of ours, added to a finished answer."""
     say("answer", "start", passages=len(result.sources))
     loop = asyncio.get_running_loop()
     on_text = (lambda piece: loop.call_soon_threadsafe(emit, {"token": piece})) if emit else None
     await asyncio.to_thread(
         _generate, settings, question, result.sources, result, on_text, history, note
     )
+    if ending and result.status == "ok" and result.answer:
+        result.answer += f"\n\n{ending}"
+        if emit:
+            emit({"token": f"\n\n{ending}"})
     say("answer", "done")
 
 

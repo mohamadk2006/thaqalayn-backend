@@ -196,6 +196,12 @@ for try await line in bytes.lines {
 }
 ```
 
+Scholars' short names ("العراقي", "صاحب الجواهر", "امام خمینی") are understood
+(`app/services/scholars.py`); a name several scholars share ("السيد الصدر") searches each one's
+books and the answer says whose view is whose. A question about a ruling of a marja who gives
+rulings today ends with a line from the server: check the current ruling on his official website.
+Nothing changes for the apps.
+
 Named authors and books: when the question names one ("ماذا قال الشيخ المفيد عن…"), the search is
 limited to his books (if that finds too little, the whole library is searched). The names matched
 arrive in the `rewrite` step's `authors` and `works`, and `searchQueries` in the final body is
