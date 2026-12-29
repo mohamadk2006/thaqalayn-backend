@@ -109,7 +109,8 @@ _PAGE = """<!doctype html>
 </style>
 </head>
 <body>
-<nav><a href="/admin">لوحة التحكم</a> &nbsp;|&nbsp; <a href="/admin/libraries">المكتبات</a>
+<nav><a href="/admin">لوحة التحكم</a> &nbsp;|&nbsp; <a href="/admin/stats">الإحصاءات</a>
+&nbsp;|&nbsp; <a href="/admin/libraries">المكتبات</a>
 &nbsp;|&nbsp; <a href="/admin/books/new">إضافة كتاب</a>
 &nbsp;|&nbsp; <a href="/admin/drafts">مراجعة الكتب المحوّلة</a>
 &nbsp;|&nbsp; <form method="get" action="/admin/search" style="display:inline">

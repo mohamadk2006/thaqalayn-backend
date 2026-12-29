@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     # Sign-in emails for everyone together per day (UTC); past it /auth/email/start answers
     # 429, so a flood from many addresses can't use up the email quota. 0 = no limit.
     auth_daily_email_limit: int = 2000
+    # What each email service allows per day, for the bars of /admin/stats (only shown there).
+    email_daily_limits: str = "cloudflare=2000,brevo=300"
     # The interactive API docs (/docs, /redoc, /openapi.json). Set API_DOCS=false in
     # production once nobody needs them.
     api_docs: bool = True

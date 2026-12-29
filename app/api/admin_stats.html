@@ -1,0 +1,357 @@
+<!doctype html>
+<html dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>إحصاءات مكتبة الثقلين</title>
+<style>
+:root {
+  --bg: #f4f6f5; --card: #ffffff; --line: #dce3e0; --fg: #14201c; --muted: #54645e;
+  --brand: #0f6b55; --brand-soft: #a9d3c6; --track: #e6ecea;
+  --good: #0f6b55; --warn: #8a5300; --warn-bg: #fdf1dc; --bad: #b3261e; --bad-bg: #fce9e7;
+  --good-bg: #e2f1ec; --shadow: 0 1px 2px rgb(20 32 28 / .05);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e1513; --card: #161f1c; --line: #2a3632; --fg: #e9f0ed; --muted: #9dafa8;
+    --brand: #4cc3a2; --brand-soft: #2b5f52; --track: #24302c;
+    --good: #5fd0b0; --warn: #f0b95a; --warn-bg: #33280f; --bad: #ff8f86; --bad-bg: #3a1a18;
+    --good-bg: #14332b; --shadow: none; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg); font-size: 16px; line-height: 1.6;
+  font-family: "IBM Plex Sans Arabic", "Noto Sans Arabic", -apple-system, "SF Arabic", "Segoe UI",
+    Tahoma, sans-serif;
+  padding-inline: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+  padding-block: 0 40px;
+}
+.wrap { max-width: 1200px; margin-inline: auto; }
+a { color: var(--brand); }
+:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; border-radius: 6px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.5rem; line-height: 1.3; }
+h2 { font-size: 1.125rem; line-height: 1.4; }
+h3 { font-size: .9375rem; font-weight: 600; }
+.num, td.n { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.small { font-size: .875rem; }
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding-block: 20px 16px; }
+header .grow { flex: 1 1 260px; min-width: 0; }
+.live { display: flex; align-items: center; gap: 8px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); flex: none; }
+.live.stale .dot { background: var(--bad); }
+.live.paused .dot { background: var(--muted); }
+button, select, input {
+  font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line);
+  border-radius: 10px; min-height: 44px; padding-inline: 14px;
+}
+button { cursor: pointer; transition: background-color .2s, border-color .2s; }
+button:hover:not(:disabled) { border-color: var(--brand); }
+button:disabled { opacity: .45; cursor: default; }
+.back { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+.back:hover { text-decoration: underline; }
+
+.alerts { display: grid; gap: 8px; margin-bottom: 16px; }
+.alert { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; border-radius: 12px; }
+.alert svg { flex: none; margin-top: 3px; }
+.alert.bad { background: var(--bad-bg); } .alert.bad svg, .alert.bad strong { color: var(--bad); }
+.alert.warn { background: var(--warn-bg); } .alert.warn svg, .alert.warn strong { color: var(--warn); }
+.alert.good { background: var(--good-bg); } .alert.good svg, .alert.good strong { color: var(--good); }
+.alert strong { display: block; }
+
+.grid { display: grid; gap: 16px; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px;
+  box-shadow: var(--shadow); min-width: 0; grid-column: span 12;
+}
+@media (min-width: 900px) { .w8 { grid-column: span 8; } .w4 { grid-column: span 4; } .w6 { grid-column: span 6; } }
+.head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 16px; }
+.figures { display: flex; flex-wrap: wrap; gap: 16px 36px; margin-bottom: 20px; }
+.figure b { display: block; font-size: 1.75rem; line-height: 1.2; font-weight: 700; }
+.figure.main b { font-size: 2.75rem; line-height: 1.1; }
+.up { color: var(--good); } .is-bad { color: var(--bad); }
+
+.seg { display: inline-flex; background: var(--track); border-radius: 12px; padding: 3px; }
+.seg button { border: 0; background: transparent; min-height: 40px; border-radius: 9px; color: var(--muted); }
+.seg button[aria-pressed=true], .seg button[aria-selected=true] { background: var(--card); color: var(--fg); font-weight: 600; box-shadow: var(--shadow); }
+
+.chart { direction: ltr; }
+.read { direction: rtl; min-height: 1.6em; margin-bottom: 8px; }
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 150px; border-bottom: 1px solid var(--line); border-radius: 0; }
+.slot { flex: 1; height: 100%; display: flex; align-items: flex-end; position: relative; min-width: 0; }
+.slot i { position: absolute; inset: auto 0 0 0; border-radius: 4px 4px 0 0; background: var(--brand); }
+.slot i.back-bar { background: var(--brand-soft); }
+.slot.on::before { content: ""; position: absolute; inset: 0 -1px; background: var(--track); border-radius: 4px; }
+.ticks { display: flex; justify-content: space-between; margin-top: 6px; }
+.key { display: inline-flex; align-items: center; gap: 6px; margin-inline-end: 16px; }
+.key i { width: 12px; height: 12px; border-radius: 3px; background: var(--brand); }
+.key i.soft { background: var(--brand-soft); }
+
+.meters { display: grid; gap: 16px; }
+.meter .row { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.track { height: 10px; border-radius: 5px; background: var(--track); overflow: hidden; }
+.track i { display: block; height: 100%; background: var(--brand); border-radius: 5px; }
+.track i.warn { background: var(--warn); } .track i.bad { background: var(--bad); }
+code { direction: ltr; unicode-bidi: isolate; font-size: .875em; overflow-wrap: anywhere; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.tools label { flex: 1 1 220px; min-width: 0; }
+.tools input { width: 100%; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: start; font-size: .875rem; font-weight: 600; color: var(--muted); }
+th, td { padding: 11px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+.email { direction: ltr; unicode-bidi: isolate; overflow-wrap: anywhere; }
+.tag { display: inline-block; font-size: .8125rem; line-height: 1.5; border-radius: 6px; padding: 1px 8px; background: var(--track); white-space: nowrap; margin-inline-end: 4px; }
+.tag.bad { background: var(--bad-bg); color: var(--bad); } .tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.good { background: var(--good-bg); color: var(--good); }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+@media (max-width: 719px) {
+  .card { padding: 16px; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table, tbody { display: block; }
+  tr { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; padding-block: 12px; border-bottom: 1px solid var(--line); }
+  td { display: block; padding: 0; border: 0; }
+  td:first-child, td:last-child { grid-column: 1 / -1; }
+  td:first-child { font-weight: 600; }
+  td[data-l]::before { content: attr(data-l) ": "; color: var(--muted); font-size: .875rem; font-weight: 400; }
+  .bars { gap: 2px; height: 130px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="grow">
+    <h1>إحصاءات المكتبة</h1>
+    <p class="live small muted" id="live"><span class="dot"></span><span id="when" role="status">جارٍ التحميل…</span></p>
+  </div>
+  <button id="pause" type="button" aria-pressed="false">إيقاف التحديث</button>
+  <a class="back" href="/admin">لوحة التحكم</a>
+</header>
+
+<main id="main" aria-busy="true">
+<div class="alerts" id="alerts"></div>
+<div class="grid">
+
+<section class="card w8" aria-labelledby="h-acc">
+  <div class="head"><h2 id="h-acc">الحسابات</h2>
+    <div class="seg" id="span" role="group" aria-label="مدة الرسم">
+      <button type="button" data-v="hours" aria-pressed="true">24 ساعة</button>
+      <button type="button" data-v="days" aria-pressed="false">14 يوماً</button></div></div>
+  <div class="figures" id="f-acc"></div>
+  <div class="chart" id="c-acc"></div>
+</section>
+
+<section class="card w4" aria-labelledby="h-act">
+  <div class="head"><h2 id="h-act">النشطون</h2><span class="small muted">المسجّلون فقط</span></div>
+  <div class="figures" id="f-act"></div>
+  <div class="meters" id="m-act"></div>
+</section>
+
+<section class="card w8" aria-labelledby="h-code">
+  <div class="head"><h2 id="h-code">رموز الدخول</h2><span class="small muted">آخر 24 ساعة</span></div>
+  <div class="figures" id="f-code"></div>
+  <div class="chart" id="c-code"></div>
+</section>
+
+<section class="card w4" aria-labelledby="h-mail">
+  <div class="head"><h2 id="h-mail">خدمات البريد</h2><span class="small muted">اليوم (بتوقيت غرينتش)</span></div>
+  <div class="meters" id="m-mail"></div>
+</section>
+
+<section class="card w8" aria-labelledby="h-chat">
+  <div class="head"><h2 id="h-chat">أسئلة الذكاء الاصطناعي</h2><span class="small muted">الأرقام لآخر 24 ساعة</span></div>
+  <div class="figures" id="f-chat"></div>
+  <div class="meters" id="m-chat" style="margin-bottom:20px"></div>
+  <div class="chart" id="c-chat"></div>
+</section>
+
+<section class="card w4" aria-labelledby="h-push">
+  <div class="head"><h2 id="h-push">إشعارات الآيفون</h2><span class="small muted">آخر 24 ساعة</span></div>
+  <div class="figures" id="f-push"></div>
+  <div class="small muted" id="e-push"></div>
+</section>
+
+<section class="card" aria-labelledby="h-users">
+  <div class="head"><h2 id="h-users">المستخدمون</h2>
+    <div class="seg" role="tablist" aria-label="القائمة">
+      <button type="button" role="tab" id="t-users" aria-controls="list" aria-selected="true">الحسابات</button>
+      <button type="button" role="tab" id="t-unfinished" aria-controls="list" aria-selected="false" tabindex="-1">طلبوا رمزاً ولم يدخلوا</button></div></div>
+  <div class="tools">
+    <label><span class="vh">بحث بالبريد</span><input id="q" type="search" placeholder="بحث بالبريد" autocomplete="off" dir="auto"></label>
+    <select id="sort" aria-label="الترتيب">
+      <option value="newest">الأحدث تسجيلاً</option><option value="seen">آخر ظهور</option>
+      <option value="questions">الأكثر أسئلة</option><option value="downloads">الأكثر تنزيلاً</option></select>
+  </div>
+  <p class="small muted" id="note" style="margin-bottom:8px"></p>
+  <div id="list" role="tabpanel" aria-labelledby="t-users"></div>
+  <div class="pager"><button type="button" id="prev">السابق</button><span class="small muted num" id="pos" role="status"></span><button type="button" id="next">التالي</button></div>
+</section>
+</div>
+</main>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const nf = new Intl.NumberFormat("en-US");
+const n = v => v == null ? "—" : nf.format(v);
+const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const el = (tag, cls, ...kids) => {
+  const e = document.createElement(tag); if (cls) e.className = cls;
+  e.append(...kids.filter(k => k != null)); return e;
+};
+const fmt = o => new Intl.DateTimeFormat("ar-u-nu-latn-ca-gregory", o);
+const clock = fmt({ hour: "numeric", minute: "2-digit" }), day = fmt({ day: "numeric", month: "long" });
+const full = fmt({ day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const PLATFORMS = { ios: "آيفون", android: "أندرويد", web: "الموقع", other: "أخرى" };
+const MAILERS = { cloudflare: "Cloudflare", brevo: "Brevo", resend: "Resend", console: "السجل" };
+const ICONS = {
+  bad: "M12 8v5m0 3.5v.01M10.3 3.9 2.4 17.6A2 2 0 0 0 4.1 20.6h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
+  good: "m8 12.5 2.7 2.7L16 9.5M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z",
+};
+const icon = kind => {
+  const ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), p = document.createElementNS(ns, "path");
+  for (const [k, v] of Object.entries({ width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) s.setAttribute(k, v);
+  p.setAttribute("d", ICONS[kind] || ICONS.bad); s.append(p); return s;
+};
+const ago = iso => {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso)) / 6e4));
+  if (m < 1) return "الآن"; if (m < 60) return `قبل ${m} د`;
+  if (m < 1440) return `قبل ${Math.round(m / 60)} س`; return day.format(new Date(iso));
+};
+const ALERTS = {
+  signin_broken: a => ["الدخول متوقف", `آخر ${a.n} أشخاص طلبوا رمزاً لم يتمكن أحد منهم من استعماله. راجع خدمات البريد وحدودها.`],
+  push_failing: a => ["إشعارات الآيفون لا تصل", `فشل ${n(a.n)} إشعاراً ولم يصل أي إشعار في آخر 24 ساعة.`],
+  email_quota: a => ["رسائل البريد تقترب من الحد اليومي", `أُرسلت ${n(a.n)} من ${n(a.of)} رسالة. بعد الحد لن تصل رموز الدخول.`],
+  chat_quota: a => ["أسئلة الذكاء الاصطناعي تقترب من الحد اليومي", `${n(a.n)} من ${n(a.of)} سؤالاً اليوم. يبدأ العدّ من جديد عند منتصف الليل بتوقيت غرينتش.`],
+  chat_errors: a => ["أسئلة بلا جواب", `فشل ${n(a.n)} من ${n(a.of)} سؤالاً في آخر 24 ساعة.`],
+};
+function figures(id, items) {
+  $(id).replaceChildren(...items.map(([label, value, cls, extra]) => el("div", "figure " + (cls || ""),
+    el("b", "num", String(value)), el("span", "small muted", label), extra || null)));
+}
+function meter(label, used, limit, note) {
+  const share = limit ? Math.min(1, used / limit) : 0, bar = el("i", !limit ? "" : share >= 1 ? "bad" : share >= .8 ? "warn" : "");
+  bar.style.width = share * 100 + "%";
+  const track = el("div", "track", bar);
+  return el("div", "meter", el("div", "row", el("h3", "", label), el("span", "num", limit ? `${n(used)} من ${n(limit)}` : n(used))),
+    limit ? track : null, note ? el("p", "small muted", note) : null);
+}
+const chosen = {};
+function chart(id, rows, unit, series, words) {
+  const at = r => { const d = new Date(r.t); return unit === "hour" ? clock.format(d) : day.format(d); };
+  const max = Math.max(1, ...rows.map(r => r[series[0]])), read = el("p", "read small muted num");
+  const slots = rows.map(r => {
+    const s = el("div", "slot");
+    series.forEach((k, i) => { const b = el("i", series.length > 1 && !i ? "back-bar" : ""); b.style.height = r[k] ? Math.max(2, r[k] / max * 100) + "%" : 0; s.append(b); });
+    return s;
+  });
+  const total = rows.reduce((a, r) => a + r[series[0]], 0);
+  const show = i => {
+    chosen[id] = i; slots.forEach((s, j) => s.classList.toggle("on", i === j));
+    read.textContent = i == null ? "" : `${at(rows[i])}: ${words(rows[i])}`;
+    if (i == null) read.textContent = unit === "hour" ? "لكل ساعة. مرّر على الأعمدة لرؤية العدد." : "لكل يوم. مرّر على الأعمدة لرؤية العدد.";
+  };
+  const bars = el("div", "bars", ...slots);
+  bars.tabIndex = 0; bars.setAttribute("role", "slider"); bars.setAttribute("aria-label", "الرسم: استعمل السهمين للتنقل");
+  bars.setAttribute("aria-valuemin", 0); bars.setAttribute("aria-valuemax", rows.length - 1);
+  const pick = i => { show(i); bars.setAttribute("aria-valuenow", i ?? rows.length - 1); bars.setAttribute("aria-valuetext", i == null ? `المجموع ${n(total)}` : read.textContent); };
+  const from = e => { const b = bars.getBoundingClientRect(); return Math.min(rows.length - 1, Math.max(0, Math.floor((e.clientX - b.left) / b.width * rows.length))); };
+  bars.onpointermove = bars.onpointerdown = e => pick(from(e)); bars.onpointerleave = e => { if (e.pointerType === "mouse") pick(null); };
+  bars.onkeydown = e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!step) return; e.preventDefault();
+    pick(Math.min(rows.length - 1, Math.max(0, (chosen[id] ?? rows.length - (step > 0 ? 1 : 0)) + step)));
+  };
+  const focused = document.activeElement?.parentElement === $(id);
+  $(id).replaceChildren(read, bars, el("div", "ticks small muted num", el("span", "", at(rows[0])), el("span", "", at(rows[rows.length >> 1])), el("span", "", at(rows.at(-1)))));
+  pick(chosen[id] ?? null); if (focused) bars.focus();
+}
+let last = null, span = "hours", paused = false, loadedAt = 0, failing = false;
+function accounts(a) {
+  const change = a.new_24h - a.before_24h;
+  figures("f-acc", [["حساب", n(a.total), "main"], ["جديد في آخر 24 ساعة", n(a.new_24h)], ["في الـ 24 ساعة قبلها", n(a.before_24h)]]);
+  chart("c-acc", a[span], span === "hours" ? "hour" : "day", ["n"], r => `${n(r.n)} حساب جديد`);
+}
+function draw(d) {
+  const { accounts: a, signin: s, chat: c, push: p } = d;
+  $("alerts").replaceChildren(...(d.alerts.length ? d.alerts.map(x => { const [t, m] = ALERTS[x.code](x); return el("div", "alert " + x.level, icon("bad"), el("div", "", el("strong", "", t), m)); })
+    : [el("div", "alert good", icon("good"), el("div", "", el("strong", "", "كل شيء يعمل"), "لا توجد مشكلة في الدخول أو البريد أو الأسئلة أو الإشعارات."))]));
+  accounts(a);
+  figures("f-act", [["في آخر 24 ساعة", n(a.active_24h)], ["في آخر 7 أيام", n(a.active_7d)]]);
+  $("m-act").replaceChildren(...a.platforms.map(x => { const m = meter(PLATFORMS[x.name] || x.name, x.people, null); const b = el("i"); b.style.width = x.people / Math.max(1, a.active_7d) * 100 + "%"; m.append(el("div", "track", b)); return m; }),
+    el("p", "small muted", "حسب الجهاز في 7 أيام. من يستعمل أكثر من جهاز يُحسب في كل منها."));
+  const unused = s.asked - s.entered;
+  figures("f-code", [["طلبوا رمزاً", n(s.asked)], ["دخلوا", n(s.entered)], ["لم يستعملوا الرمز", n(unused), s.asked && unused > s.asked / 2 ? "is-bad" : ""], ["نسبة الدخول", s.asked ? Math.round(s.entered / s.asked * 100) + "%" : "—"]]);
+  chart("c-code", s.hours, "hour", ["asked", "entered"], r => `طلب ${n(r.asked)}، دخل ${n(r.entered)}`);
+  $("c-code").append(el("p", "small muted read", el("span", "key", el("i", "soft"), "طلبوا رمزاً"), el("span", "key", el("i"), "دخلوا")));
+  $("m-mail").replaceChildren(...(s.providers.length ? s.providers.map(x => meter(MAILERS[x.name] || x.name, x.sent, x.limit, x.failed ? `رُفضت ${n(x.failed)} رسالة` : null)) : [el("p", "muted", "لم تُرسل أي رسالة اليوم.")]),
+    el("p", "small muted", "العدد هو ما قبلته الخدمة للإرسال. استعمال الرمز هو الدليل على وصوله."));
+  figures("f-chat", [["سؤال", n(c.asked)], ["شخص", n(c.people)], ["بلا جواب بسبب خطأ", n(c.failed), c.failed ? "is-bad" : ""], ["ثانية للجواب عادةً", c.seconds ?? "—"]]);
+  $("m-chat").replaceChildren(meter("حد اليوم (بتوقيت غرينتش)", c.today_utc, c.limit));
+  chart("c-chat", c.days, "day", ["n"], r => `${n(r.n)} سؤال من ${n(r.people)} شخص`);
+  figures("f-push", [["وصلت إلى Apple", n(p.sent)], ["فشلت", n(p.failed), p.failed ? "is-bad" : ""], ["في الانتظار", n(p.pending)], ["جهاز مسجّل", n(p.devices)]]);
+  $("e-push").replaceChildren(...p.errors.map(e => el("p", "", `${n(e.n)} × `, el("code", "", e.error || "؟"))));
+}
+function status() {
+  const s = Math.round((Date.now() - loadedAt) / 1000), stale = failing || (!paused && loadedAt && s > 90);
+  $("live").className = "live small muted" + (stale ? " stale" : paused ? " paused" : "");
+  if (!loadedAt) { if (failing) $("when").textContent = "تعذّر تحميل الأرقام. ستُعاد المحاولة تلقائياً."; return; }
+  const t = clock.format(new Date(loadedAt));
+  const words = failing ? `تعذّر التحديث. الأرقام من الساعة ${t}` : paused ? `التحديث متوقف. الأرقام من الساعة ${t}` : `مباشر، آخر تحديث ${t}`;
+  if ($("when").textContent !== words) $("when").textContent = words;
+}
+async function get(path) { const r = await fetch(location.origin + path, { headers: { accept: "application/json" }, cache: "no-store" }); if (!r.ok) throw new Error(r.status); return r.json(); }
+let busy = false;
+async function load() {
+  if (busy) return; busy = true;
+  try { last = await get("/admin/stats/data?tz=" + encodeURIComponent(tz)); loadedAt = Date.now(); failing = false; draw(last); $("main").setAttribute("aria-busy", "false"); }
+  catch (e) { failing = true; console.error(e); } finally { busy = false; status(); }
+}
+let tab = "users", pageNo = 1, asked = 0;
+const cell = (label, ...kids) => { const td = el("td", "", ...kids); if (label) td.dataset.l = label; return td; };
+const STATES = { failed: ["bad", "لم تُرسل"], waiting: ["", "الرمز ما زال صالحاً"], unused: ["warn", "أُرسل ولم يُستعمل"] };
+async function list() {
+  const mine = ++asked, q = $("q").value.trim();
+  const qs = new URLSearchParams({ q, page: pageNo, ...(tab === "users" ? { sort: $("sort").value } : {}) });
+  let d; try { d = await get(`/admin/stats/${tab}?${qs}`); } catch (e) { if (mine === asked) $("list").replaceChildren(el("p", "is-bad", "تعذّر تحميل القائمة. حدّث الصفحة لإعادة المحاولة.")); return; }
+  if (mine !== asked) return;
+  const pages = Math.max(1, Math.ceil(d.total / d.perPage));
+  if (pageNo > pages) { pageNo = pages; return list(); }
+  const heads = tab === "users" ? ["البريد", "التسجيل", "آخر ظهور", "الأجهزة", "الأسئلة", "الكتب المنزّلة"] : ["البريد", "آخر طلب", "عدد الطلبات", "الخدمة", "الحالة"];
+  const rows = d.items.map(u => {
+    const mail = cell("", el("span", "email", u.email)), time = v => { const t = el("time", "", v ? ago(v) : "—"); if (v) { t.dateTime = v; t.title = full.format(new Date(v)); } return t; };
+    if (tab === "users") return el("tr", "", mail, cell("التسجيل", time(u.created_at)), cell("آخر ظهور", time(u.last_seen)),
+      cell("الأجهزة", ...(u.platforms.length ? u.platforms.map(p => el("span", "tag", PLATFORMS[p] || p)) : ["—"])), cell("الأسئلة", el("span", "num", n(u.questions))), cell("الكتب المنزّلة", el("span", "num", n(u.downloads))));
+    const [cls, word] = STATES[u.state];
+    if (u.has_account) mail.append(" ", el("span", "tag good", "لديه حساب"));
+    return el("tr", "", mail, cell("آخر طلب", time(u.last_asked)), cell("عدد الطلبات", el("span", "num", n(u.asked))), cell("الخدمة", MAILERS[u.provider] || u.provider || "—"), cell("الحالة", el("span", "tag " + cls, word)));
+  });
+  $("note").textContent = tab === "users" ? "أعداد فقط: لا تظهر عناوين الكتب ولا نصوص الأسئلة. الشرطة في التنزيلات تعني أن التطبيق لم يرسل العدد."
+    : "من طلبوا رمزاً في آخر 24 ساعة ولم يدخلوا به. «أُرسل ولم يُستعمل» قد يعني أن الرسالة لم تصل.";
+  $("list").replaceChildren(rows.length ? el("table", "", el("thead", "", el("tr", "", ...heads.map(h => { const th = el("th", "", h); th.scope = "col"; return th; }))), el("tbody", "", ...rows))
+    : el("p", "muted", q ? "لا يوجد بريد يطابق البحث." : tab === "users" ? "لا توجد حسابات بعد." : "كل من طلب رمزاً دخل به."));
+  $("pos").textContent = `${n(d.total)} شخص، صفحة ${n(pageNo)} من ${n(pages)}`; $("prev").disabled = pageNo <= 1; $("next").disabled = pageNo >= pages;
+}
+$("span").onclick = e => { const b = e.target.closest("button"); if (!b) return; span = b.dataset.v; delete chosen["c-acc"]; for (const x of $("span").children) x.setAttribute("aria-pressed", x === b); if (last) accounts(last.accounts); };
+$("pause").onclick = () => { paused = !paused; $("pause").setAttribute("aria-pressed", paused); $("pause").textContent = paused ? "استئناف التحديث" : "إيقاف التحديث"; status(); if (!paused) { load(); list(); } };
+const tabs = [$("t-users"), $("t-unfinished")];
+const choose = t => { tab = t.id.slice(2); pageNo = 1; for (const x of tabs) { x.setAttribute("aria-selected", x === t); x.tabIndex = x === t ? 0 : -1; } $("list").setAttribute("aria-labelledby", t.id); $("sort").hidden = tab !== "users"; list(); };
+tabs.forEach((t, i) => { t.onclick = () => choose(t); t.onkeydown = e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { const o = tabs[1 - i]; o.focus(); choose(o); } }; });
+let typing; $("q").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { pageNo = 1; list(); }, 300); };
+$("sort").onchange = () => { pageNo = 1; list(); };
+$("prev").onclick = () => { pageNo--; list(); }; $("next").onclick = () => { pageNo++; list(); };
+setInterval(() => { if (!document.hidden && !paused) { load(); if (!$("list").contains(document.activeElement)) list(); } }, 30000);
+setInterval(status, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !paused && Date.now() - loadedAt > 30000) { load(); list(); } });
+load(); list();
+</script>
+</body>
+</html>

@@ -20,6 +20,7 @@ from app import __version__
 from app.api import (
     account,
     admin,
+    admin_stats,
     books,
     catalog_sync,
     chat,
@@ -191,6 +192,7 @@ def create_app() -> FastAPI:
     app.include_router(sync.router, prefix="/api")
     errors.register(app)
     app.include_router(admin.router)
+    app.include_router(admin_stats.router)
     return app
 
 
