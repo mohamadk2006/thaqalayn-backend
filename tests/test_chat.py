@@ -200,7 +200,9 @@ async def test_answer_with_sources_usage_and_log(app, logged, monkeypatch):
     assert set(body["timings"]) == {"embedMs", "searchMs", "llmMs", "totalMs"}
     # Gemini got the passage, numbered, and the question
     sent = calls[-1][1]["contents"][0]["parts"][0]["text"]
-    assert "[1] (الصحيفة السجادية، ج1، ص48)" in sent and sent.endswith("السؤال: ما دعاء النور؟")
+    assert "[1] (الصحيفة السجادية، ج1، ص48)" in sent and sent.endswith(
+        f"السؤال: ما دعاء النور؟\n\n{chat_service.REMINDER}"
+    )
     assert logged[0]["client"] == "dev-1" and logged[0]["version"] == "1.4"
     assert logged[0]["result"].usage["totalTokenCount"] == 940
 
@@ -360,7 +362,7 @@ async def test_the_rewrite_texts_are_searched_with_the_message(rewriting_app, lo
     # the answer is to the user's own message
     answer_call = [b for u, b in calls if "generateContent" in u and not is_rewrite(b)][-1]
     assert answer_call["contents"][0]["parts"][0]["text"].endswith(
-        "السؤال: اكتب لي مقالة عن فضل الصبر"
+        f"السؤال: اكتب لي مقالة عن فضل الصبر\n\n{chat_service.REMINDER}"
     )
     result = logged[0]["result"]
     assert (
@@ -952,7 +954,9 @@ async def test_a_follow_up_goes_in_the_same_chat_and_the_models_see_the_chat(
     answer_call = [b for u, b in calls if "generateContent" in u and not is_rewrite(b)][-1]
     text = answer_call["contents"][0]["parts"][0]["text"]
     assert text.startswith("المحادثة السابقة:") and "المساعد: ورد أن الصبر" in text
-    assert text.endswith("السؤال: وماذا عن الإمام الصادق؟")
+    assert text.endswith(
+        f"السؤال: وماذا عن الإمام الصادق؟\n\n{chat_service.REMINDER}"
+    )
 
 
 async def test_a_failed_answer_is_not_added_to_the_chat(app, logged, history, monkeypatch):
@@ -1163,3 +1167,80 @@ def test_the_day_is_googles(now, start, reset):
     )
     assert verdict.code == "service_limit" and verdict.reset_at == at(reset)
     assert verdict.retry_after == (at(reset) - at(now)).total_seconds()
+
+
+@pytest.fixture
+def rewriting(app):
+    """The app with the rewrite step on; returns a function giving it Gemini's rewrite answer."""
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        gemini_api_key="g", qdrant_api_key="q", chat_word_search=False
+    )
+    return app
+
+
+def typed_reply(**out):
+    return 200, {"candidates": [{"content": {"parts": [{"text": json.dumps(out)}]}}]}
+
+
+async def test_a_greeting_is_answered_without_a_search_or_a_second_call(
+    rewriting, logged, monkeypatch
+):
+    urls = []
+
+    def post(url, body, headers, timeout):
+        urls.append(url)
+        return typed_reply(type="chat", reply="بخير والحمد لله، كيف أساعدك؟", queries=[])
+
+    monkeypatch.setattr(chat_service, "_post", post)
+    body = (await _ask(rewriting, "كيف حالك")).json()
+    assert body["status"] == "ok" and body["answer"] == "بخير والحمد لله، كيف أساعدك؟"
+    assert body["sources"] == [] and len(urls) == 1
+    assert logged[0]["result"].rewrite["type"] == "chat"
+    # streamed: the reply comes as a token, and no search step is announced
+    events = sse_events((await _stream(rewriting, "كيف حالك")).text)
+    assert [d["text"] for name, d in events if name == "token"] == ["بخير والحمد لله، كيف أساعدك؟"]
+    assert [d["step"] for name, d in events if name == "step"] == ["rewrite"] * 2 + ["answer"] * 2
+    assert events[-1][0] == "done"
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        {"type": "content", "reply": "جواب من عندي", "queries": ["فضل الصبر"]},
+        {"type": "book", "reply": "تفضل", "queries": []},
+        {"type": "chat", "reply": "أهلاً", "queries": ["فضل الصبر"]},  # it found what to search
+        {"type": "chat", "reply": " ", "queries": []},
+        {"type": "other", "reply": "أهلاً", "queries": []},
+        {"queries": ["فضل الصبر"]},
+    ],
+)
+async def test_any_other_message_is_answered_from_the_books(rewriting, logged, monkeypatch, out):
+    base, _ = fake_post()
+
+    def post(url, body, headers, timeout):
+        system = (body.get("systemInstruction") or {}).get("parts", [{}])[0].get("text", "")
+        if system.startswith("You prepare searches"):
+            return typed_reply(**out)
+        return base(url, body, headers, timeout)
+
+    monkeypatch.setattr(chat_service, "_post", post)
+    body = (await _ask(rewriting, "ما فضل الصبر؟")).json()
+    assert body["status"] == "ok" and body["sources"][0]["bookId"] == "4407"
+
+
+@pytest.mark.parametrize(
+    "message, fixed", [("اكره وجودي جواب شيعي", True), ("I hate my life", False)]
+)
+async def test_distress_gets_the_written_reply_and_no_search(
+    rewriting, logged, monkeypatch, message, fixed
+):
+    urls = []
+
+    def post(url, body, headers, timeout):
+        urls.append(url)
+        return typed_reply(type="distress", reply="Please talk to someone.", queries=["الموت"])
+
+    monkeypatch.setattr(chat_service, "_post", post)
+    body = (await _ask(rewriting, message)).json()
+    assert body["answer"] == (chat_service.DISTRESS_REPLY if fixed else "Please talk to someone.")
+    assert body["sources"] == [] and len(urls) == 1

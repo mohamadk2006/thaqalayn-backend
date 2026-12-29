@@ -40,6 +40,9 @@ X-App-Version: 1.4.0           (optional, max 32 chars)
 - `answer` is Markdown; `[n]` refers to `sources[].n`.
 - Open a source with `GET /api/books/{bookId}/pages/{sequence}` (`page` is only the printed label).
 - `status: "no_results"`: nothing was found; `answer` is null.
+- `status: "ok"` with `sources: []`: a greeting, a question about the app, or a message of distress,
+  answered in a few lines without searching the books. Show the answer with no sources section. In
+  the stream there is no `search` step: `rewrite`, then `answer` with `passages: 0` and one `token`.
 - `id`: the server's log entry for this question (useful when reporting a bad answer).
 
 ## Errors

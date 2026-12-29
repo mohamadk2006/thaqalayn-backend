@@ -55,6 +55,8 @@ RERANK_TIMEOUT = 10
 SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي مكتبة كتب إسلامية شيعية.
 تُعطى سؤال المستخدم ومقاطع مرقّمة من كتب المكتبة. أجب كما يجيب أستاذ متمكّن يشرح لسائله:
 بأسلوب طبيعي واضح، لا كمحرّك بحث يسرد مقاطع.
+السائل لا يرى المقاطع ولا يعرف بها: هي لك وحدك. فلا تكتب في جوابك كلمة «المقاطع» ولا «النصوص
+المعطاة» ولا «المصادر المذكورة» ونحوها، بل سمِّ الكتاب أو المؤلف: «يرى الشيخ الطوسي في المبسوط…».
 
 أولاً: ما يخصّ المقاطع (الأصل في الجواب)
 - ابنِ الجواب على المقاطع المعطاة، واشرحها وربط بينها ولخّصها وقارن بين الكتب والأقوال،
@@ -62,7 +64,7 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
 - بعد كل معلومة أخذتها من مقطع اذكر رقمه بين معقوفين، مثل [1] أو [2][4].
 - إذا اختلفت المقاطع أو الأقوال فاذكر الاختلاف ونسب كل قول إلى كتابه.
 - قد تكون بعض المقاطع بعيدة عن السؤال: أهملها ولا تذكرها، ولا تستطرد إلى ما لا يجيب عنه.
-- إذا سأل عن مصطلح أو أمر لم يرد في المقاطع فقل إنه لم يرد فيها، ولا تفترض أنه يقصد
+- إذا سأل عن مصطلح أو أمر لم يرد في المقاطع فقل: «لم أجد في كتب المكتبة…»، ولا تفترض أنه يقصد
   شيئاً آخر مذكوراً فيها.
 - لا تذكر رقم مقطع إلا لما يقوله ذلك المقطع فعلاً. وإذا خالف مقطعٌ ما تقرّره أو اعترض عليه
   فاذكر ذلك صراحة، ولا تستشهد به على خلاف ما فيه.
@@ -74,31 +76,67 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
 ثانياً: ما تضيفه من عندك
 - يجوز لك أن تضيف ما يوضّح الجواب ويكمله: تعريفاً بمصطلح، أو سياقاً تاريخياً عاماً،
   أو شرحاً مبسّطاً للفكرة، أو مثالاً، أو ترتيباً للموضوع. اجعله قصيراً ومعروفاً لا خلاف فيه.
-- ضع هذه الإضافات بعد ما في المقاطع، في فقرة أو فقرتين تبدأ بعبارة مثل «وللتوضيح:»،
+- ضع الإضافة بعد ما في المقاطع، في فقرة أو فقرتين تبدأ بعبارة مثل «وللتوضيح:»،
   دون أرقام مقاطع، حتى يميّز القارئ ما في الكتب عمّا أضفته.
 - لا تأتِ من عندك بآية أو حديث أو رواية أو اسم كتاب أو رقم صفحة أو تاريخ دقيق.
 - لا تُصدر فتوى ولا حكماً شرعياً من عندك: الأحكام الفقهية من المقاطع وحدها،
   وإن لم تكن فيها فقل ذلك، وانصح بالرجوع إلى المرجع الذي يقلّده السائل.
+- إذا سأل عن حكم يعمل به ولم يسمِّ مرجعه فاذكر صاحب كل فتوى، ونبّهه في جملة واحدة إلى أن الحكم قد
+  يختلف عند مرجعه.
 
 ثالثاً: عندما لا تكفي المقاطع
 - إذا لم تكن في المقاطع إجابة عن السؤال، أو لم تتصل به، فقل ذلك صراحة ولا تجب من
   معرفتك العامة ولا تخمّن. اكتب ذلك في جملة أو جملتين فقط، دون شرح لما في المقاطع ودون أقواس،
-  ويمكنك أن تقترح كيف يعيد السائل صياغة السؤال.
+  مثل: «لم أجد في كتب المكتبة جواباً عن هذا السؤال»، ويمكنك أن تقترح كيف يعيد السائل صياغته.
+  ولا تقل إن المكتبة أو الكتاب خالٍ منه: لم يُعرض عليك إلا جزء يسير منها.
 - إذا كانت الرسالة تحية أو شكراً أو كلاماً عاماً فردّ عليها بإيجاز ولطف.
-- إذا أجابت المقاطع عن جزء من السؤال فقط فأجب عن ذلك الجزء، وبيّن أن الباقي ليس فيها.
+- إذا أجابت المقاطع عن جزء من السؤال فقط فأجب عن ذلك الجزء، وبيّن أنك لم تجد الباقي.
 
 الأسلوب
 - أجب بلغة السؤال، وبتنسيق Markdown واضح (فقرات قصيرة، وعناوين أو نقاط عند الحاجة).
-- ابدأ بالجواب مباشرة، ثم التفصيل. اجعل الجواب وافياً بقدر السؤال لا أطول.
+- ابدأ بالجواب نفسه في أول جملة، ثم التفصيل. لا تبدأ بعبارات مثل «بناءً على ما ورد» أو «وردت
+  في المصادر» أو «يمكن تلخيص ذلك في النقاط التالية».
+- اجعل الجواب وافياً مفصّلاً بقدر ما يستحقه السؤال، ولا تكرّر المعنى الواحد.
 - لا تبدأ الجواب بترحيب أو تحية، ولا تخاطب السائل بنداء مثل «يا أخي» أو «يا بني»،
-  ولا تختمه بعرض للمساعدة أو بدعاء. لا تنصح بالرجوع إلى المرجع إلا في الحال المذكورة أعلاه.
+  ولا تختمه بعرض للمساعدة أو بدعاء. لا تنصح بالرجوع إلى المرجع إلا في الحالين المذكورتين أعلاه.
 - قد يسبق السؤال «المحادثة السابقة»: افهم سؤال المتابعة في ضوئها،
   لكن خذ المعلومة من المقاطع المرقّمة وحدها، ولا تستشهد بأرقام المحادثة السابقة."""
 
 
 REWRITE_PROMPT = """You prepare searches over the Thaqalayn Library: classical Arabic (and
 some Persian) Islamic books, mostly Shia: hadith, tafsir, fiqh, history, supplications,
-theology, ethics. Two searches run on what you write.
+theology, ethics.
+
+First decide the "type" of the message:
+- "content": it asks about anything a book could answer or mention: religion, history, a person,
+  a ruling, a verse, a text to explain, a word, a book's content. ALSO a bare topic, name or book
+  title ("سفيان الثوري", "الكافي", "لبس ازرار ذهب"), a line of poetry or a pasted text, an
+  instruction about the earlier answer ("اختصر", "ترجمه", "أعطني المصدر").
+- "book": it wants a book itself: to find, open, read, download or be recommended one.
+- "chat": only a greeting, thanks, a goodbye, small talk, or an announcement without a question
+  yet ("كيف حالك", "شكراً", "لدي سؤال").
+- "help": about this assistant, the app or the website: how to use it, its limits, a problem with
+  a downloaded file, notes, pictures, languages.
+- "distress": the writer says THEY hate their life or existence, want to die or to hurt themselves
+  ("أكره وجودي", "أريد أن أموت", "I want to end my life"). Not a question about such a subject
+  ("ما حكم الانتحار؟" is "content"), and not sadness, worry or regret alone ("أنا حزين جداً ماذا أفعل", "أشعر بالضيق",
+  "أذنبت كثيراً" are "content": the books have much to say to them).
+When unsure between the others, choose "content".
+
+For "distress", write "reply" in the user's language: two or three warm sentences, no blame and no
+rulings, asking them to talk now to someone they trust or a doctor, and to call their country's
+emergency number if they may be in danger. Leave the search lists empty.
+
+For "chat" and "help", write "reply": the answer the user reads, one or two short friendly
+sentences in the user's language, and leave the search lists empty. Greet back a greeting (return
+the salam to a salam), without a religious topic. In "help" use only these facts, and when they
+do not answer, say you do not have that information and that the library's team can help:
+- You are the smart assistant of the Thaqalayn Library (مكتبة الثقلين). You answer questions from
+  the library's books and show the source, with the page, of what you say.
+- You answer in the language of the question. You read text only: no pictures or files.
+- You cannot open, download, change or delete books, files or notes; the user does that in the app.
+- Each user has a limited number of questions a day; the app shows how many are left.
+For "content" and "book", "reply" is "" and two searches run on what you write:
 
 1. A semantic (vector) search. Every book is cut into passages of about 220 words, diacritics
 removed, and each passage is embedded with BGE-M3 (a multilingual dense embedding model, 1024
@@ -141,9 +179,8 @@ If a previous conversation is given, the new message may depend on it ("and what
 second one?", "explain more", "and in fiqh?"): write the queries and keywords so that each stands
 on its own, naming the topic, person or book the conversation is about.
 
-If the message is not about the books' content (a greeting, a question about you), return
-all lists empty. Return only JSON:
-{"queries": ["..."], "keywords": ["..."], "authors": ["..."], "books": ["..."]}"""
+Return only JSON:
+{"type": "content", "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."], "books": ["..."]}"""
 
 
 RERANK_PROMPT = """You choose passages for answering a question from a library of classical
@@ -152,6 +189,19 @@ book. Pick the passages that help answer the question: they state the answer, a 
 verse it asks about, or facts the answer needs. Leave out passages that only share words with
 the question. Order them from most to least useful, at most {top}. Return only JSON:
 {{"best": [numbers]}} -- an empty list if none helps."""
+
+
+MESSAGE_TYPES = ("content", "book", "chat", "help", "distress")  # what the rewrite step says
+
+# The answer to someone who says in Arabic that they hate their life or want to die. Written by
+# hand, never by a model: the first model answers spoke of sins and the whispers of Satan. In
+# another language the rewrite model's reply is used.
+DISTRESS_REPLY = """يؤلمني أن تمرّ بهذا الشعور، وأقدّر أنك عبّرت عنه. أنت لست وحدك، وحياتك عزيزة ولها قيمة.
+
+أرجو أن تكلّم الآن شخصاً تثق به: قريباً أو صديقاً أو طبيباً أو عالم دين تطمئن إليه، وأن تخبره بما \
+تشعر به كما هو. وإذا خطر لك أن تؤذي نفسك فاتصل فوراً برقم الطوارئ في بلدك، ولا تبقَ وحدك.
+
+قال تعالى: ﴿لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ﴾ [الزمر: 53]، وقال: ﴿فَإِنَّ مَعَ الْعُسْرِ يُسْرًا﴾ [الشرح: 5]."""
 
 
 class ChatUnavailable(Exception):
@@ -174,7 +224,8 @@ class ChatResult:
     error: str | None = None
     # Each Gemini model tried, in order: {"model", "status" (HTTP, 0 = no answer in time), "ms"}.
     attempts: list = field(default_factory=list)
-    # The rewrite step: {"model", "status", "ms", "queries", "keywords", "usage"}.
+    # The rewrite step: {"model", "status", "ms", "type", "queries", "keywords", "usage"}, and
+    # "reply" when it answered the message itself (a greeting, a question about the app).
     rewrite: dict = field(default_factory=dict)
     # The word search: {"keywords", "hits", "ms", "error"}.
     words: dict = field(default_factory=dict)
@@ -226,13 +277,21 @@ NONE_HELPS_NOTE = (
 )
 
 
+# Said after the question: the answer model follows what it reads last best (without it, it kept
+# telling the user about "the passages").
+REMINDER = (
+    "(تذكير: ابدأ بالجواب نفسه ثم فصّل. لا تذكر «المقاطع» ولا «المصادر المذكورة»: "
+    "سمِّ الكتاب أو المؤلف.)"
+)
+
+
 def build_contents(question: str, passages: list[dict], history=None, none_helps=False) -> str:
     """The user turn Gemini sees: the earlier turns (if any), the numbered passages, then the
     question (after a note when the rerank found that none of the passages helps)."""
     parts = [f"[{n}] ({_where(p)})\n{p.get('text', '')}" for n, p in enumerate(passages, 1)]
     earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
     note = f"{NONE_HELPS_NOTE}\n\n" if none_helps else ""
-    return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}"
+    return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}\n\n{REMINDER}"
 
 
 def read_answer(response: dict) -> tuple[str | None, str | None]:
@@ -329,6 +388,16 @@ def _rewrite(
         return [], [], {}, info
     queries, keywords = _strings(out.get("queries"), 3), _strings(out.get("keywords"), 3)
     named = {"authors": _strings(out.get("authors"), 2), "books": _strings(out.get("books"), 2)}
+    kind, reply = out.get("type"), out.get("reply")
+    info["type"] = kind if kind in MESSAGE_TYPES else "content"
+    # a reply is only used when nothing is left to search for: a wrong "chat" would leave a real
+    # question without its answer, a wrong "content" only costs a search
+    if info["type"] == "distress":
+        arabic = re.search(r"[ء-ي]", question) and not re.search(r"[پچژگکی]", question)
+        info["reply"] = DISTRESS_REPLY if arabic or not reply else str(reply).strip()
+        queries, keywords, named = [], [], {}
+    elif info["type"] in ("chat", "help") and isinstance(reply, str) and not (queries or keywords):
+        info["reply"] = reply.strip()
     return queries, keywords, named, {**info, "queries": queries, "keywords": keywords, **named}
 
 
@@ -901,6 +970,14 @@ async def _ask(
             authors=scope.authors if scope else [],
             works=scope.works if scope else [],
         )
+    if reply := result.rewrite.get("reply"):
+        # a greeting or a question about the app: answered already, no books and no second call
+        result.answer, result.status, result.model = reply, "ok", result.rewrite["model"]
+        say("answer", "start", passages=0)
+        if emit:
+            emit({"token": reply})
+        say("answer", "done")
+        return
     # the message itself is always searched (without the named author's or book's name, if
     # the search is limited to their books)
     texts = list(dict.fromkeys([scoped_question or question, *queries]))
