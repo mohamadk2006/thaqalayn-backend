@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.services import chat_backup
 from app.services.chat_limits import day_start
 
 SIGNIN_PEOPLE = 8  # sign-in counts as broken when none of the last 8 people used their code
@@ -164,9 +165,25 @@ async def _chat(session: AsyncSession, tz: str, settings: Settings) -> dict:
         day=day_start(dt.datetime.now(dt.UTC))))[0]  # the day the limit itself counts
     return {
         **head, "limit": settings.chat_global_daily_limit or None,
+        "backup": await _backup(session, settings),
         "days": await _series(session, "day", 14, tz, "chat_requests",
                               "count(*) AS n; count(DISTINCT x.who) AS people"),
     }
+
+
+async def _backup(session: AsyncSession, settings: Settings) -> dict | None:
+    """What OpenAI, the chatbot's paid backup, has cost in dollars; the month is the one its
+    limit counts (UTC). None while it is off and has cost nothing this month."""
+    spent = await chat_backup.spent(session, dt.datetime.now(dt.UTC))
+    if not spent and not chat_backup.on(settings):
+        return None
+    day = (await _all(session, """
+        SELECT coalesce(sum(cost), 0)::float AS spent, count(*) FILTER (WHERE cost > 0) AS questions
+        FROM (SELECT coalesce((usage->>'costUsd')::float8, 0)
+                     + coalesce((rewrite->'usage'->>'costUsd')::float8, 0) AS cost
+              FROM chat_requests WHERE created_at > now() - interval '1 day') c"""))[0]
+    return {"month": spent, "limit": settings.chat_backup_monthly_usd,
+            "day": day["spent"], "questions": day["questions"]}
 
 
 async def _push(session: AsyncSession) -> dict:

@@ -269,13 +269,15 @@ function figures(id, items) {
   $(id).replaceChildren(...items.map(([label, value, cls, extra]) => el("div", "figure " + (cls || ""),
     el("b", "num", String(value)), el("span", "small muted", label), extra || null)));
 }
-function meter(label, used, limit, note) {
+function meter(label, used, limit, note, show = n) {
   const share = limit ? Math.min(1, used / limit) : 0, bar = el("i", !limit ? "" : share >= 1 ? "bad" : share >= .8 ? "warn" : "");
   bar.style.width = share * 100 + "%";
   const track = el("div", "track", bar);
-  return el("div", "meter", el("div", "row", el("h3", "", label), el("span", "num", limit ? `${n(used)} من ${n(limit)}` : n(used))),
+  return el("div", "meter", el("div", "row", el("h3", "", label), el("span", "num", limit ? `${show(used)} من ${show(limit)}` : show(used))),
     limit ? track : null, note ? el("p", "small muted", note) : null);
 }
+// "\u2066…\u2069" keeps the dollar sign on the left of its number inside Arabic text
+const usd = v => "\u2066" + (v > 0 && v < .01 ? "<$0.01" : "$" + v.toFixed(2)) + "\u2069";
 const pct = v => v == null ? "—" : (v * 100 < 0.1 && v ? "أقل من 0.1" : +(v * 100).toFixed(1)) + "%";
 const took = ms => ms == null ? "—" : ms < 1000 ? n(ms) + " م.ث" : (ms / 1000).toFixed(1) + " ث";
 const size = b => b >= 1e12 ? (b / 1e12).toFixed(1) + " TB" : b >= 1e9 ? Math.round(b / 1e9) + " GB" : Math.round(b / 1e6) + " MB";
@@ -370,7 +372,9 @@ function draw(d) {
   $("m-mail").replaceChildren(...(s.providers.length ? s.providers.map(x => meter(MAILERS[x.name] || x.name, x.sent, x.limit, x.failed ? `رُفضت ${n(x.failed)} رسالة` : null)) : [el("p", "muted", "لم تُرسل أي رسالة اليوم.")]),
     el("p", "small muted", "العدد هو ما قبلته الخدمة للإرسال. استعمال الرمز هو الدليل على وصوله."));
   figures("f-chat", [["سؤال", n(c.asked)], ["شخص", n(c.people)], ["بلا جواب بسبب خطأ", n(c.failed), c.failed ? "is-bad" : ""], ["رفضه Google (الحصة)", n(c.refused), c.refused ? "is-bad" : ""], ["ثانية للجواب عادةً", c.seconds ?? "—"]]);
-  $("m-chat").replaceChildren(meter("حد اليوم (يتجدد مع حصة Google)", c.today, c.limit));
+  $("m-chat").replaceChildren(meter("حد اليوم (يتجدد مع حصة Google)", c.today, c.limit), ...(c.backup ? [meter(
+    "تكلفة OpenAI هذا الشهر (النموذج الاحتياطي)", c.backup.month, c.backup.limit,
+    `آخر 24 ساعة: ${usd(c.backup.day)}، عدد الأسئلة: ${n(c.backup.questions)}. محسوبة من سعر كل جواب، وقد تختلف قليلاً عن فاتورة OpenAI.`, usd)] : []));
   chart("c-chat", c.days, "day", ["n"], r => `${n(r.n)} سؤال من ${n(r.people)} شخص`);
   figures("f-push", [["وصلت إلى Apple", n(p.sent)], ["فشلت", n(p.failed), p.failed ? "is-bad" : ""], ["في الانتظار", n(p.pending)], ["جهاز مسجّل", n(p.devices)]]);
   $("e-push").replaceChildren(...p.errors.map(e => el("p", "", `${n(e.n)} × `, el("code", "", e.error || "؟"))));

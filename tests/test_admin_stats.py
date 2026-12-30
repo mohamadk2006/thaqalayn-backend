@@ -120,6 +120,38 @@ async def test_overview_counts_what_happened(admin):
     assert after["accounts"]["hours"][-1]["n"] >= 1
 
 
+async def _backup(admin, **changes):
+    settings = get_settings().model_copy(update={"chat_backup_monthly_usd": 5.0} | changes)
+    async with get_sessionmaker()() as s:
+        return await admin_stats._backup(s, settings)
+
+
+async def test_what_the_paid_backup_has_cost(admin):
+    before = await _backup(admin, openai_api_key="o")
+    assert before["limit"] == 5.0
+    add = ("INSERT INTO chat_requests (message, status, usage, rewrite, created_at)"
+           " VALUES (:q, 'ok', CAST(:u AS jsonb), CAST(:r AS jsonb), {})")
+    cost, free = '{"costUsd": 0.002}', '{"totalTokenCount": 9}'
+    # the answer and the rewrite both paid; only the rewrite; a free question; an old one
+    await run(add.format("now()"), q=QUESTION, u=cost, r='{"usage": {"costUsd": 0.001}}')
+    await run(add.format("now()"), q=QUESTION, u="null", r='{"usage": {"costUsd": 0.001}}')
+    await run(add.format("now()"), q=QUESTION, u=free, r="null")
+    await run(add.format("now() - interval '40 days'"), q=QUESTION, u=cost, r="null")
+    after = await _backup(admin, openai_api_key="o")
+    assert after["questions"] - before["questions"] == 2
+    assert after["day"] - before["day"] == pytest.approx(0.004)
+    assert after["month"] - before["month"] == pytest.approx(0.004)
+    assert await _backup(admin, openai_api_key="") == after  # switched off: what it cost stays
+    shown = (await admin.get("/admin/stats/data")).json()["chat"]["backup"]
+    assert shown["month"] == pytest.approx(after["month"])
+
+
+async def test_no_backup_is_shown_while_it_is_off_and_cost_nothing(admin):
+    await run("DELETE FROM chat_requests WHERE message = :q", q=QUESTION)
+    if not (await _backup(admin, openai_api_key="o"))["month"]:
+        assert await _backup(admin, openai_api_key="") is None
+
+
 async def test_users_show_counts_and_never_titles_or_questions(admin):
     uid = await add_user("reader")
     await add_user("other", "android")
