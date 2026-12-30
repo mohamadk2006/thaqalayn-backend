@@ -37,7 +37,14 @@ from app.schemas.chat import (
     ExplainQuota,
 )
 from app.services import auth_service as auth
-from app.services import book_pages, chat_history, chat_limits, chat_service, push_service
+from app.services import (
+    book_pages,
+    chat_backup,
+    chat_history,
+    chat_limits,
+    chat_service,
+    push_service,
+)
 
 router = APIRouter(tags=["chat"])
 
@@ -263,7 +270,10 @@ async def chat(
     chat_limits.begin(ask.who)
     try:
         result = await chat_service.answer(
-            settings, ask.question, history=ask.history, about=ask.about
+            chat_backup.allow(settings, ask.verdict.backup),
+            ask.question,
+            history=ask.history,
+            about=ask.about,
         )
     except chat_service.ChatUnavailable:
         return JSONResponse({"detail": OFF}, status_code=503)
@@ -300,7 +310,7 @@ async def chat_stream(
         try:
             queue.put_nowait(("conversation", {"id": str(ask.conversation_id), "new": ask.is_new}))
             result = await chat_service.answer(
-                settings,
+                chat_backup.allow(settings, ask.verdict.backup),
                 ask.question,
                 emit=lambda ev: queue.put_nowait(
                     ("token", {"text": ev["token"]}) if "token" in ev else ("step", ev)

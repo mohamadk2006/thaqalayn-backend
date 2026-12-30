@@ -82,7 +82,7 @@ counted per user, on any device.
 | `daily_limit` | Questions per asker per day, reset at midnight Pacific time, as Google's quotas (08:00 UTC, 07:00 in summer) | 10 |
 | `too_fast` | Questions per asker per minute | 3 |
 | `in_progress` | The asker's previous question is still being answered | 1 at a time |
-| `service_limit` | Everyone's questions today (protects the free Gemini quota) | 150 |
+| `service_limit` | Everyone's questions today (protects the free Gemini quota); 300 more while the paid backup model is on | 450 |
 
 A 200 answer carries `quota: {limit, remaining, resetAt}` so the app can show the questions left. Failed questions do not count against the asker's daily quota. Settings: `CHAT_DAILY_LIMIT`, `CHAT_PER_MINUTE`, `CHAT_GLOBAL_DAILY_LIMIT`, `CHAT_MAX_CHARS` (0 = no limit).
 

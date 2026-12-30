@@ -57,6 +57,14 @@ class Settings(BaseSettings):
     # Tried in order when the model above is busy (503), over quota (429) or too slow.
     gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash"
     gemini_attempt_timeout: float = 45.0  # seconds one model gets before the next is tried
+    # The paid backup (app/services/chat_backup.py), asked after every Gemini model above refused
+    # or failed. Off until OPENAI_API_KEY is set. A question costs it about $0.001.
+    openai_api_key: str = ""
+    chat_backup_model: str = "gpt-6-luna"
+    chat_backup_monthly_usd: float = 5.0  # spent in a calendar month (UTC), then it stops
+    chat_backup_daily_limit: int = 300  # questions a day above CHAT_GLOBAL_DAILY_LIMIT
+    chat_backup_input_usd: float = 0.10  # the model's prices, per million tokens
+    chat_backup_output_usd: float = 0.50
     qdrant_url: str = "http://thaqalayn-qdrant:6333"
     qdrant_api_key: str = ""
     qdrant_collection: str = "library_bge_m3"

@@ -12,7 +12,8 @@
        their candidates merged by reciprocal rank,
     3. rerank (CHAT_RERANK, off by default to save a request): the cheap model reads the
        candidates and picks the passages that answer,
-    4. answer: the main model answers the message from those passages alone, citing them,
+    4. answer: the main model answers the message from those passages alone, citing them
+       (for 1 and 4, when every free Gemini model refuses: the paid backup, chat_backup.py),
     5. log the request -- tokens and time of every step, passages, status -- for analysis.
 
 Every step but the answer may fail without failing the chat: no rewrite means the message
@@ -37,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models.chat import ChatRequest
+from app.services import chat_backup
 from app.services.chat_scope import Scope
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -400,20 +402,24 @@ def _json_call(
 ) -> tuple[dict | None, dict]:
     """A cheap-model call that must return JSON: (the JSON or None, log record)."""
     t = time.monotonic()
-    status, body = _post(
-        GEMINI_URL.format(model=model),
-        {
-            "systemInstruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": max_tokens,
-                "responseMimeType": "application/json",
-            },
+    request = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": [{"text": user}]}],
+        "generationConfig": {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+            "responseMimeType": "application/json",
         },
-        {"x-goog-api-key": settings.gemini_api_key},
-        timeout,
-    )
+    }
+    if chat_backup.is_backup(settings, model):
+        status, body = chat_backup.ask(_post, settings, request, timeout)
+    else:
+        status, body = _post(
+            GEMINI_URL.format(model=model),
+            request,
+            {"x-goog-api-key": settings.gemini_api_key},
+            timeout,
+        )
     info = {"model": model, "status": status, "ms": round((time.monotonic() - t) * 1000)}
     if status != 200 or not isinstance(body, dict):
         return None, {**info, "error": str(body)[:300]}
@@ -455,6 +461,8 @@ def _rewrite(
         else question
     )
     models = [settings.gemini_rewrite_model, *settings.gemini_rewrite_fallback_models.split(",")]
+    if chat_backup.on(settings):
+        models.append(settings.chat_backup_model)
     tried = []
     for model in dict.fromkeys(m.strip() for m in models if m.strip()):
         out, info = _json_call(
@@ -469,7 +477,9 @@ def _rewrite(
         tried.append({"model": model, "status": info["status"]})
         # busy or over its daily quota: the other model has its own (no retry after a
         # timeout, the question has waited long enough)
-        if info["status"] not in (429, 500, 503):
+        if info["status"] in (0, 200):
+            break
+        if info["status"] not in (429, 500, 503) and not chat_backup.on(settings):
             break
     info["attempts"] = tried
     if out is None:
@@ -822,8 +832,10 @@ RETRY_STATUSES = (0, 429, 500, 503)
 
 
 def chat_models(settings: Settings) -> list[str]:
-    """The model to ask first, then the fallbacks in order (no repeats)."""
+    """The model to ask first, then the fallbacks in order (no repeats), the paid one last."""
     names = [settings.gemini_chat_model, *settings.gemini_fallback_models.split(",")]
+    if chat_backup.on(settings):
+        names.append(settings.chat_backup_model)
     return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
@@ -927,6 +939,8 @@ def _gemini(
     history=None,
     note="",
 ) -> tuple[int, dict | str]:
+    if chat_backup.is_backup(settings, model):
+        return _backup(settings, question, passages, on_text, history, note)
     if on_text:
         return _gemini_stream(settings, model, question, passages, on_text, history, note)
     return _post(
@@ -935,6 +949,24 @@ def _gemini(
         {"x-goog-api-key": settings.gemini_api_key},
         settings.gemini_attempt_timeout,
     )
+
+
+def _backup(
+    settings: Settings, question: str, passages: list[dict], on_text=None, history=None, note=""
+) -> tuple[int, dict | str]:
+    """Like _gemini, from the paid backup model."""
+    request = _answer_request(question, passages, history, note)
+    if passages[0].get("kind") != "book":
+        request["contents"][0]["parts"][0]["text"] += f"\n\n{chat_backup.DETAIL}"
+    if not on_text:
+        return chat_backup.ask(_post, settings, request, settings.gemini_attempt_timeout)
+    try:
+        return 200, chat_backup.stream(
+            _stream_lines, settings, request, on_text,
+            lambda text: find_loop(text[-LOOP_TAIL:]) is not None,
+        )  # fmt: skip
+    except StreamError as e:
+        return e.status, chat_backup.hide_key(e.body)
 
 
 def _generate(
@@ -966,17 +998,17 @@ def _generate(
         result.attempts.append(
             {"model": model, "status": status, "ms": round((time.monotonic() - t) * 1000)}
         )
-        if status not in RETRY_STATUSES or sent:  # once text was sent, no other model can take over
+        if status == 200 or sent:  # once text was sent, no other model can take over
+            break
+        if status not in RETRY_STATUSES and not chat_backup.on(settings):
             break
     result.timings["llmMs"] = round((time.monotonic() - llm_start) * 1000)
     result.model = model
-    if status in RETRY_STATUSES:  # every model was busy or failed
+    if status != 200 or not isinstance(body, dict):  # every model was busy or failed
         busy = any(a["status"] in (429, 503) for a in result.attempts)
         result.status = "rate_limited" if busy else "error"
-        result.error = f"gemini {status}: {str(body)[:500]}"
-        return
-    if status != 200 or not isinstance(body, dict):
-        result.status, result.error = "error", f"gemini {status}: {str(body)[:500]}"
+        company = "openai" if chat_backup.is_backup(settings, model) else "gemini"
+        result.error = f"{company} {status}: {str(body)[:500]}"
         return
     answer, finish = read_answer(body)
     answer, looped = cut_loop(answer)

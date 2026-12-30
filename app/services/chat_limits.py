@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models.chat import ChatRequest
-from app.services import plans
+from app.services import chat_backup, plans
 
 QUOTA_ZONE = ZoneInfo("America/Los_Angeles")
 _in_flight: set[str] = set()  # askers with a question being answered (this process)
@@ -35,6 +35,7 @@ class Counts:
     explained: int = 0  # pages explained to this asker today (not in `day`)
     plus_until: dt.datetime | None = None  # when the asker's plus plan ends; None: free
     plus_users: int = 0  # how many users are on plus now
+    backup_spent: float = 0  # dollars the paid backup model has cost this month
 
 
 @dataclass
@@ -46,6 +47,7 @@ class Verdict:
     remaining: int = 0
     reset_at: dt.datetime | None = None
     plus: bool = False
+    backup: bool = False  # the paid backup model may be asked if Gemini refuses
 
 
 def day_start(now: dt.datetime, days: int = 0) -> dt.datetime:
@@ -78,6 +80,7 @@ async def counts(session: AsyncSession, who: str, now: dt.datetime) -> Counts:
     return Counts(
         day=row[0], minute=row[1], everyone=row[2], explained=row[3], plus_until=until,
         plus_users=await plans.plus_users(session, now),
+        backup_spent=await chat_backup.spent(session, now),
     )  # fmt: skip
 
 
@@ -96,8 +99,14 @@ def decide(
     daily = allowed(c, settings)[explain]
     used = c.explained if explain else c.day
     remaining = max(0, daily - used) if daily else 0
-    base = {"limit": daily, "remaining": remaining, "reset_at": reset, "plus": bool(c.plus_until)}
+    backup = chat_backup.ready(settings, c.backup_spent)
+    base = {
+        "limit": daily, "remaining": remaining, "reset_at": reset, "plus": bool(c.plus_until),
+        "backup": backup,
+    }  # fmt: skip
     everyone = settings.chat_global_daily_limit
+    if everyone and backup:  # past the free quota, the backup answers
+        everyone += settings.chat_backup_daily_limit
     if everyone and not c.plus_until:
         # the last questions of a busy day are kept for those who pay
         everyone = max(1, everyone - min(settings.chat_plus_reserve, 10 * c.plus_users))
