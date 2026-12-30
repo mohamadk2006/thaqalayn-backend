@@ -288,6 +288,7 @@ class ChatResult:
     sources: list[dict]
     status: str
     model: str
+    feature: str = "question"  # or "explain" (an open page), "book" (inside one book)
     usage: dict = field(default_factory=dict)
     finish_reason: str | None = None
     timings: dict = field(default_factory=dict)
@@ -646,7 +647,7 @@ async def _word_search(
                     author_ids=sorted(set(scope.author_ids)) or None,
                     work_ids=sorted(set(scope.work_ids)) or None,
                 )
-            if not hits:
+            if not hits and not (scope and scope.strict):
                 hits, _ = await search_service.search(
                     session,
                     query=keyword,
@@ -1051,9 +1052,9 @@ async def _find_books(settings: Settings, question: str, rewrite: dict) -> list[
 
 
 async def _ask(
-    settings: Settings, question: str, result: ChatResult, emit=None, history=None
+    settings: Settings, question: str, result: ChatResult, emit=None, history=None, about=None
 ) -> None:
-    """Runs the pipeline. `emit(event)` (optional, called on the event loop) is told each
+    """Runs the pipeline. `about` (book_pages.About): the book, or its open page, to answer from. `emit(event)` (optional, called on the event loop) is told each
     step as it starts and ends: {"step", "state": "start"|"done", ...details}."""
     from app.db import get_sessionmaker
     from app.services import chat_scope, scholars
@@ -1063,13 +1064,27 @@ async def _ask(
             emit({"step": step, "state": state, **details})
 
     timings = result.timings
+    if about and about.sequence:
+        await _explain_page(settings, question, result, say, emit, history, about)
+        return
     queries, keywords, named, scope, scoped_question = [], [], {}, None, ""
+    if about:
+        async with get_sessionmaker()() as session:
+            scope = await chat_scope.one_work(session, about.work_id, about.title)
     if settings.chat_rewrite:
         say("rewrite", "start")
         queries, keywords, named, result.rewrite = await asyncio.to_thread(
             _rewrite, settings, question, history
         )
         timings["rewriteMs"] = result.rewrite["ms"]
+        if about:
+            # the question is inside one book whatever else it names
+            result.rewrite.pop("page", None)
+            if result.rewrite.get("type") == "book":
+                result.rewrite["type"] = "content"
+            named = {}
+            queries = [q for q in (chat_scope.strip_names(q, [about.title]) for q in queries) if q]
+            result.rewrite["scope"] = scope.info()
         is_book = result.rewrite.get("type") == "book"
         if not is_book and (named.get("authors") or named.get("books")):
             async with get_sessionmaker()() as session:
@@ -1161,7 +1176,8 @@ async def _ask(
                 settings.chat_candidates,
                 scope.book_ids if scope else None,
             )
-        if scope and scope.book_ids and len(found) < MIN_SCOPED_HITS:
+        few = len(found) < MIN_SCOPED_HITS
+        if scope and scope.book_ids and few and not scope.strict:
             # the named author or book holds too little: search the whole library instead
             scope.fallback = True
             result.rewrite["scope"] = scope.info()
@@ -1201,6 +1217,8 @@ async def _ask(
     result.sources = passages
     none_helps = (result.rerank or {}).get("noneHelps") and not cited
     notes = [page_note, NONE_HELPS_NOTE if none_helps else ""]
+    if about:
+        notes.append(ONE_BOOK_NOTE.format(title=about.title))
     if scope:
         notes += [scholars.note(scope.meant), chat_scope.others_note(scope, passages)]
     note = "\n\n".join(n for n in notes if n)
@@ -1208,6 +1226,22 @@ async def _ask(
     if scope and scholars.asks_todays_ruling(" ".join([question, *queries]), scope.meant):
         ending = scholars.CHECK_RULING[_language(question)]
     await _write_answer(settings, question, result, say, emit, history, note, ending)
+
+
+async def _explain_page(settings, question, result, say, emit, history, about) -> None:
+    """The page the reader has open: read from the book, nothing to rewrite or search."""
+    from app.services import book_pages
+
+    say("search", "start")
+    t = time.monotonic()
+    result.sources = await book_pages.open_page(settings, about)
+    result.timings["pageMs"] = _ms(t)
+    say("search", "done", candidates=len(result.sources), byWords=0)
+    if not result.sources:
+        result.status = "no_results"  # a blank page, or a picture
+        return
+    note = OPEN_PAGE_NOTE.format(where=_where(result.sources[0]))
+    await _write_answer(settings, question, result, say, emit, history, note)
 
 
 def _reply(result: ChatResult, reply: str, say, emit) -> None:
@@ -1219,6 +1253,17 @@ def _reply(result: ChatResult, reply: str, say, emit) -> None:
     say("answer", "done")
 
 
+# Said to the answer model when the question is asked inside one book.
+ONE_BOOK_NOTE = (
+    "ملاحظة: يسأل السائل داخل كتاب «{title}» وحده، وكل المقاطع منه. أجب بما في هذا الكتاب فقط، وإن لم تجد "
+    "فيها جواباً فقل إنك لم تجده في هذا الكتاب."
+)
+# ... and with the page the reader has open.
+OPEN_PAGE_NOTE = (
+    "ملاحظة: السائل يقرأ الآن هذه الصفحة، والمقطع [1] هو نصها ({where})، ويليه آخر الصفحة التي قبلها وأول "
+    "التي بعدها للسياق إن وُجدا. إن طلب شرحها فبيّن معناها فكرة فكرة بلغة سهلة ووضّح المصطلحات الصعبة، وإن "
+    "سأل عن شيء فيها فأجب عنه منها. لا تقل «المقطع»، بل «هذه الصفحة»."
+)
 # Said to the answer model with the page the user cited.
 PAGE_NOTE = (
     "ملاحظة: طلب السائل صفحة بعينها، والمقطع [1] هو نص تلك الصفحة ({where})، ويليه آخر الصفحة التي "
@@ -1311,13 +1356,17 @@ def configured(settings: Settings) -> bool:
     return bool(settings.gemini_api_key and settings.qdrant_api_key)
 
 
-async def answer(settings: Settings, question: str, emit=None, history=None) -> ChatResult:
+async def answer(
+    settings: Settings, question: str, emit=None, history=None, about=None
+) -> ChatResult:
     if not configured(settings):
         raise ChatUnavailable
     t = time.monotonic()
     result = ChatResult(None, [], "error", chat_models(settings)[0])
+    if about:
+        result.feature = "explain" if about.sequence else "book"
     try:
-        await _ask(settings, question, result, emit, history)
+        await _ask(settings, question, result, emit, history, about)
     except Exception as exc:  # noqa: BLE001 -- the embedder or Qdrant failing is logged like any error
         result.status, result.answer = "error", None
         result.error = f"{type(exc).__name__}: {exc}"[:500]
@@ -1340,6 +1389,7 @@ async def log_request(
         app_version=app_version,
         who=who,
         conversation_id=conversation_id,
+        feature=result.feature,
         message=question,
         answer=result.answer,
         status=result.status,

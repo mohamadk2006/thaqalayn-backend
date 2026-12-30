@@ -115,6 +115,48 @@ not counted. Call it when the chat screen opens, and after a refusal:
 the 429 (`daily_limit`, `service_limit`, `too_fast`, `in_progress`), or null. `resetAt` is UTC: show it in
 local time. `maxChars`: the longest question (0 = no limit).
 
+The quota also tells the plan and what it allows:
+
+```json
+{"plan": "plus", "planUntil": "2027-01-28T10:00:00+00:00", "explain": {"limit": 15, "remaining": 14},
+ "askInBook": true}
+```
+
+`plan` is `free` or `plus` (`planUntil` null on free). `limit`/`remaining` above are the questions;
+`explain` is counted apart.
+
+## Plans: explain a page, ask inside a book
+
+| | free | plus |
+|---|---|---|
+| questions a day | 10 | 30 |
+| pages explained a day | 2 | 15 |
+| questions inside one book | no | yes (counted as questions) |
+
+Both are the same `POST /api/chat` and `/api/chat/stream`, with two optional fields:
+
+```json
+{"bookId": "4541", "sequence": 90}
+{"bookId": "4541", "sequence": 90, "message": "ما معنى العبارة الأولى؟"}
+{"bookId": "4541", "message": "ما معنى التوحيد؟"}
+```
+
+- `bookId` + `sequence`: the page the reader has open is explained, or `message` about it is
+  answered. `message` may be left out. `sources[0]` is the page (`foundBy: "page"`). A page with no text
+  gives `status: "no_results"`. The stream has no `rewrite` step.
+- `bookId` alone: the question is answered from that book only (all its volumes).
+- To go on talking, send `conversationId` as usual; send `bookId`/`sequence` again only to stay in the
+  book or on the page.
+
+| HTTP | `code` | Meaning |
+|------|--------|---------|
+| 403 | `plus_required` | a question inside a book, on the free plan |
+| 404 | `not_found` | no such book or page |
+| 429 | `explain_limit` | today's pages are used up |
+
+On a busy day the last questions of the service are kept for plus users: a free user gets
+`service_limit` a little earlier. Plus is given by hand in `/admin/plans`; the stores come later.
+
 ## Showing the steps: POST /api/chat/stream
 
 Same request, headers, limits and errors as `POST /api/chat` (a refused request is a plain JSON

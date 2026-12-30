@@ -12,6 +12,7 @@ summer). Counting UTC days let the free quota run out on 2026-12-29 with our cou
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
@@ -20,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models.chat import ChatRequest
+from app.services import plans
 
 QUOTA_ZONE = ZoneInfo("America/Los_Angeles")
 _in_flight: set[str] = set()  # askers with a question being answered (this process)
@@ -30,6 +32,9 @@ class Counts:
     day: int  # this asker's answered questions today (Google's day)
     minute: int  # this asker's questions in the last minute
     everyone: int  # all questions today, failed ones too (they used Gemini calls)
+    explained: int = 0  # pages explained to this asker today (not in `day`)
+    plus_until: dt.datetime | None = None  # when the asker's plus plan ends; None: free
+    plus_users: int = 0  # how many users are on plus now
 
 
 @dataclass
@@ -40,6 +45,7 @@ class Verdict:
     limit: int = 0
     remaining: int = 0
     reset_at: dt.datetime | None = None
+    plus: bool = False
 
 
 def day_start(now: dt.datetime, days: int = 0) -> dt.datetime:
@@ -54,27 +60,51 @@ async def counts(session: AsyncSession, who: str, now: dt.datetime) -> Counts:
     row = (
         await session.execute(
             select(
-                func.count().filter((ChatRequest.who == who) & answered),
+                func.count().filter(
+                    (ChatRequest.who == who) & answered & (ChatRequest.feature != "explain")
+                ),
                 func.count().filter(
                     (ChatRequest.who == who) & (ChatRequest.created_at >= minute_ago)
                 ),
                 func.count(),
+                func.count().filter(
+                    (ChatRequest.who == who) & answered & (ChatRequest.feature == "explain")
+                ),
             ).where(ChatRequest.created_at >= today)
         )
     ).one()
-    return Counts(day=row[0], minute=row[1], everyone=row[2])
+    kind, _, user_id = who.partition(":")
+    until = await plans.plus_until(session, uuid.UUID(user_id), now) if kind == "u" else None
+    return Counts(
+        day=row[0], minute=row[1], everyone=row[2], explained=row[3], plus_until=until,
+        plus_users=await plans.plus_users(session, now),
+    )  # fmt: skip
 
 
-def decide(c: Counts, settings: Settings, now: dt.datetime, busy: bool) -> Verdict:
+def allowed(c: Counts, settings: Settings) -> tuple[int, int]:
+    """(questions, pages explained) a day on the asker's plan; 0 = no limit."""
+    if c.plus_until:
+        return settings.chat_plus_daily_limit, settings.chat_plus_explain_daily_limit
+    return settings.chat_daily_limit, settings.chat_explain_daily_limit
+
+
+def decide(
+    c: Counts, settings: Settings, now: dt.datetime, busy: bool, explain: bool = False
+) -> Verdict:
     reset = day_start(now, days=1)
     wait_day = max(1, int((reset - now).total_seconds()))
-    daily = settings.chat_daily_limit
-    remaining = max(0, daily - c.day) if daily else 0
-    base = {"limit": daily, "remaining": remaining, "reset_at": reset}
-    if settings.chat_global_daily_limit and c.everyone >= settings.chat_global_daily_limit:
+    daily = allowed(c, settings)[explain]
+    used = c.explained if explain else c.day
+    remaining = max(0, daily - used) if daily else 0
+    base = {"limit": daily, "remaining": remaining, "reset_at": reset, "plus": bool(c.plus_until)}
+    everyone = settings.chat_global_daily_limit
+    if everyone and not c.plus_until:
+        # the last questions of a busy day are kept for those who pay
+        everyone = max(1, everyone - min(settings.chat_plus_reserve, 10 * c.plus_users))
+    if everyone and c.everyone >= everyone:
         return Verdict("service_limit", retry_after=wait_day, **base)
-    if daily and c.day >= daily:
-        return Verdict("daily_limit", retry_after=wait_day, **base)
+    if daily and used >= daily:
+        return Verdict("explain_limit" if explain else "daily_limit", retry_after=wait_day, **base)
     if busy:
         return Verdict("in_progress", retry_after=15, **base)
     if settings.chat_per_minute and c.minute >= settings.chat_per_minute:
@@ -82,9 +112,15 @@ def decide(c: Counts, settings: Settings, now: dt.datetime, busy: bool) -> Verdi
     return Verdict(None, **base)
 
 
-async def check(session: AsyncSession, settings: Settings, who: str) -> Verdict:
+async def check(
+    session: AsyncSession, settings: Settings, who: str, explain: bool = False
+) -> Verdict:
     now = dt.datetime.now(dt.UTC)
-    return decide(await counts(session, who, now), settings, now, who in _in_flight)
+    return decide(await counts(session, who, now), settings, now, who in _in_flight, explain)
+
+
+def busy(who: str) -> bool:
+    return who in _in_flight
 
 
 def begin(who: str) -> None:

@@ -53,6 +53,7 @@ class Scope:
     meant: dict[str, list[scholars.Scholar]] = field(default_factory=dict)
     # a name several scholars share: each one's books, searched apart so that none is crowded out
     groups: list[list[int]] = field(default_factory=list)
+    strict: bool = False  # asked inside one book: nothing outside it is ever searched
     fallback: bool = False  # the limited search found too little, so the whole library was used
 
     def info(self) -> dict:
@@ -111,6 +112,12 @@ async def _match(session, table: str, column: str, label: str, name: str, most: 
         if rows:
             return [tuple(r) for r in rows] if len(rows) <= most else []
     return []
+
+
+async def one_work(session: AsyncSession, work_id: int, title: str) -> Scope:
+    """Only this work, all its volumes."""
+    books = await search_service.filtered_book_ids(session, work_ids=[work_id])
+    return Scope(book_ids=books, work_ids=[work_id], works=[title], strict=True)
 
 
 async def resolve(session: AsyncSession, authors: list[str], books: list[str]) -> Scope:

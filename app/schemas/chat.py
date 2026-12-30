@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ChatIn(BaseModel):
-    message: str = Field(..., min_length=1, max_length=2000)
+    # May be left out only with `sequence`: then the open page is explained.
+    message: str = Field("", max_length=2000)
+    # Ask inside one book (plus plan): the answer comes from this book's volumes only. With
+    # `sequence`, about the page the reader has open.
+    bookId: str | None = Field(None, pattern=r"^\d{1,9}$")
+    sequence: int | None = Field(None, ge=1, le=1_000_000)
     # Continue this chat (the model sees its earlier messages). Omit to start a new one: its
     # id comes back in the answer.
     conversationId: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _page_of_a_book(self) -> ChatIn:
+        if self.sequence is not None and self.bookId is None:
+            raise ValueError("sequence needs bookId")
+        return self
 
 
 class ChatSource(BaseModel):
@@ -46,10 +57,19 @@ class ChatQuota(BaseModel):
     resetAt: str  # when the day's count starts again (UTC, ISO 8601)
 
 
+class ExplainQuota(BaseModel):
+    limit: int  # pages explained per day (0 = no limit)
+    remaining: int
+
+
 class ChatQuotaOut(ChatQuota):
     """GET /api/chat/quota: what the asker may do now, without asking a question."""
 
     maxChars: int  # longest question (0 = no limit)
+    plan: str = "free"  # free | plus
+    planUntil: str | None = None  # when plus ends (UTC, ISO 8601)
+    explain: ExplainQuota  # "explain this page", counted apart from the questions
+    askInBook: bool = False  # whether the plan allows questions inside one book
     blocked: str | None = None  # why a question would be refused now (the 429 `code`), else null
 
 

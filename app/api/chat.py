@@ -16,6 +16,7 @@ as for POST /api/chat.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import uuid
 from dataclasses import dataclass
@@ -26,17 +27,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.db import get_session, get_sessionmaker
-from app.schemas.chat import ChatIn, ChatOut, ChatQuota, ChatQuotaOut, ChatSource, ChatUsage
+from app.schemas.chat import (
+    ChatIn,
+    ChatOut,
+    ChatQuota,
+    ChatQuotaOut,
+    ChatSource,
+    ChatUsage,
+    ExplainQuota,
+)
 from app.services import auth_service as auth
-from app.services import chat_history, chat_limits, chat_service, push_service
+from app.services import book_pages, chat_history, chat_limits, chat_service, push_service
 
 router = APIRouter(tags=["chat"])
 
 BUSY = "الخدمة مشغولة الآن، حاول بعد دقيقة."
 FAILED = "تعذّرت الإجابة الآن، حاول مرة أخرى."
+NOT_FOUND = "هذا الكتاب أو الصفحة غير موجود في المكتبة."
+PLUS_ONLY = "السؤال داخل كتاب واحد متاح لمشتركي بلس."
 SEARCH_SLOW = "خدمة البحث في الكتب بطيئة الآن، حاول مرة أخرى بعد قليل."
 OFF = "المحادثة غير مفعّلة على هذا الخادم."
 LIMIT_TEXTS = {
+    "explain_limit": "بلغت حدّك اليومي من شرح الصفحات، يتجدد خلال 24 ساعة.",
     "daily_limit": "بلغت حدّك اليومي من الأسئلة، يتجدد خلال 24 ساعة.",
     "service_limit": "بلغت الخدمة حدّها اليومي، حاول لاحقاً.",
     "too_fast": "أسئلة كثيرة بسرعة، انتظر دقيقة.",
@@ -63,6 +75,7 @@ class Admitted:
     conversation_id: uuid.UUID  # the chat the question goes in (new if the request had none)
     is_new: bool
     history: list  # [(role, text)] of the chat so far
+    about: book_pages.About | None = None  # the book, or its open page, asked about
 
 
 async def admit(
@@ -76,7 +89,8 @@ async def admit(
     full one a 409."""
     who, user_id = await asker(session, authorization)
     question = body.message.strip()
-    if not question:
+    explain = body.sequence is not None
+    if not question and not explain:
         return JSONResponse({"detail": "اكتب سؤالاً."}, status_code=422)
     if settings.chat_max_chars and len(question) > settings.chat_max_chars:
         return JSONResponse(
@@ -85,8 +99,19 @@ async def admit(
         )
     if not chat_service.configured(settings):
         return JSONResponse({"detail": OFF}, status_code=503)
+    about = None
+    if body.bookId:
+        about = await book_pages.locate(session, int(body.bookId), body.sequence)
+        if about is None:
+            return JSONResponse({"code": "not_found", "detail": NOT_FOUND}, status_code=404)
+        if not question:
+            label = about.labels.get(about.sequence)
+            volume = f"، الجزء {about.volume}" if about.volume else ""
+            question = f"اشرح لي الصفحة {label} من «{about.title}»{volume}"
     await chat_history.check_room(session, settings, user_id, body.conversationId)
-    verdict = await chat_limits.check(session, settings, who)
+    verdict = await chat_limits.check(session, settings, who, explain)
+    if about and not explain and not verdict.plus:
+        return JSONResponse({"code": "plus_required", "detail": PLUS_ONLY}, status_code=403)
     if verdict.code:
         return JSONResponse(
             {
@@ -108,6 +133,7 @@ async def admit(
         body.conversationId or uuid.uuid4(),
         body.conversationId is None,
         history,
+        about,
     )
 
 
@@ -205,8 +231,15 @@ async def chat_quota(
     """The asker's questions left today and whether one would be accepted now. Costs nothing:
     no question is asked, and it is not counted."""
     who, _ = await asker(session, authorization)
-    verdict = await chat_limits.check(session, settings, who)
+    now = dt.datetime.now(dt.UTC)
+    used = await chat_limits.counts(session, who, now)
+    verdict = chat_limits.decide(used, settings, now, chat_limits.busy(who))
+    explain = chat_limits.decide(used, settings, now, busy=False, explain=True)
     return ChatQuotaOut(
+        plan="plus" if used.plus_until else "free",
+        planUntil=used.plus_until.isoformat() if used.plus_until else None,
+        explain=ExplainQuota(limit=explain.limit, remaining=explain.remaining),
+        askInBook=bool(used.plus_until),
         limit=verdict.limit,
         remaining=verdict.remaining,
         resetAt=verdict.reset_at.isoformat(),
@@ -229,7 +262,9 @@ async def chat(
         return ask
     chat_limits.begin(ask.who)
     try:
-        result = await chat_service.answer(settings, ask.question, history=ask.history)
+        result = await chat_service.answer(
+            settings, ask.question, history=ask.history, about=ask.about
+        )
     except chat_service.ChatUnavailable:
         return JSONResponse({"detail": OFF}, status_code=503)
     finally:
@@ -271,6 +306,7 @@ async def chat_stream(
                     ("token", {"text": ev["token"]}) if "token" in ev else ("step", ev)
                 ),
                 history=ask.history,
+                about=ask.about,
             )
             async with get_sessionmaker()() as own_session:
                 _, response = await finish(own_session, ask, result, x_client_id, x_app_version)

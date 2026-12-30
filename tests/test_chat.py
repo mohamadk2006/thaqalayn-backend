@@ -1394,3 +1394,117 @@ async def test_a_living_marjas_ruling_ends_with_check_his_website(
     answer = logged[0]["result"].answer or ""
     assert answer.endswith(scholars.CHECK_RULING["ar"]) is added
     assert (r.json().get("answer") == answer) if added else not answer
+
+
+# ── plans: an open page explained, a question inside one book ───────────────────────────
+
+
+def _about(sequence=None):
+    from app.services.book_pages import About
+
+    return About(4541, 4662, "التوحيد", "الشيخ الصدوق", None, sequence, {90: "88"})
+
+
+@pytest.fixture
+def one_book(monkeypatch):
+    from app.services import book_pages, chat_scope
+
+    async def locate(session, book_id, sequence):
+        return _about(sequence) if book_id == 4541 and sequence in (None, 90) else None
+
+    async def open_page(settings, about):
+        return [{**PASSAGE, "bookId": "4541", "sequence": 90, "page": "88", "foundBy": "page"}]
+
+    async def one_work(session, work_id, title):
+        return chat_scope.Scope(book_ids=[4541, 4542], work_ids=[work_id], strict=True)
+
+    monkeypatch.setattr(book_pages, "locate", locate)
+    monkeypatch.setattr(book_pages, "open_page", open_page)
+    monkeypatch.setattr(chat_scope, "one_work", one_work)
+
+
+async def _send(app, **body):
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        return await client.post("/api/chat", json=body, headers=SIGNED_IN)
+
+
+async def test_the_open_page_is_explained_with_one_gemini_call(
+    rewriting, logged, monkeypatch, one_book, used, history
+):
+    used.day = 10  # today's questions are used up: pages are counted apart
+    post, calls = fake_post()
+    monkeypatch.setattr(chat_service, "_post", post)
+    r = await _send(rewriting, bookId="4541", sequence=90)
+    assert r.status_code == 200 and len(calls) == 1
+    assert r.json()["sources"][0]["page"] == "88"
+    assert r.json()["quota"]["limit"] == 2 and r.json()["quota"]["remaining"] == 1
+    assert logged[0]["result"].feature == "explain"
+    assert history.stored[0][1] == "اشرح لي الصفحة 88 من «التوحيد»"
+    used.explained = 2
+    r = await _send(rewriting, bookId="4541", sequence=90)
+    assert (r.status_code, r.json()["code"]) == (429, "explain_limit")
+
+
+async def test_a_question_inside_one_book_is_for_plus_and_stays_in_it(
+    rewriting, logged, monkeypatch, one_book, used
+):
+    post, calls = fake_post(hits=[PASSAGE], rewrite=rewrite_reply(authors=["الشيخ المفيد"]))
+    monkeypatch.setattr(chat_service, "_post", post)
+    r = await _send(rewriting, bookId="4541", message="ما معنى التوحيد؟")
+    assert (r.status_code, r.json()["code"], calls) == (403, "plus_required", [])
+
+    used.plus_until, used.day = dt.datetime.now(dt.UTC), 12
+    r = await _send(rewriting, bookId="4541", message="ما معنى التوحيد؟")
+    assert r.status_code == 200 and r.json()["quota"]["remaining"] == 17
+    assert logged[0]["result"].feature == "book"
+    searches = [s for u, b in calls if "/points/search" in u for s in b["searches"]]
+    # one hit is few, and still nothing outside the book is searched
+    assert searches and all(
+        s["filter"]["must"][0]["match"]["any"] == ["4541", "4542"] for s in searches
+    )
+    assert "داخل كتاب «التوحيد» وحده" in calls[-1][1]["contents"][0]["parts"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ({"bookId": "1", "message": "سؤال"}, 404),
+        ({"bookId": "4541", "sequence": 5000}, 404),
+        ({"sequence": 5}, 422),
+        ({"bookId": "x", "message": "سؤال"}, 422),
+        ({"bookId": "4541"}, 422),
+        ({}, 422),
+    ],
+)
+async def test_a_bad_book_or_page_is_refused(app, one_book, body, status):
+    assert (await _send(app, **body)).status_code == status
+
+
+async def test_the_quota_tells_the_plan(app, used):
+    async def quota():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return (await client.get("/api/chat/quota", headers=SIGNED_IN)).json()
+
+    used.day, used.explained = 4, 1
+    free = await quota()
+    assert (free["plan"], free["planUntil"], free["askInBook"]) == ("free", None, False)
+    assert free["remaining"] == 6 and free["explain"] == {"limit": 2, "remaining": 1}
+    used.plus_until = dt.datetime(2027, 1, 28, tzinfo=dt.UTC)
+    plus = await quota()
+    assert plus["plan"] == "plus" and plus["planUntil"].startswith("2027-01-28")
+    assert plus["remaining"] == 26 and plus["explain"] == {"limit": 15, "remaining": 14}
+    assert plus["askInBook"] is True
+
+
+def test_the_last_questions_of_a_busy_day_are_kept_for_plus():
+    now = dt.datetime(2026, 12, 29, 12, tzinfo=dt.UTC)
+
+    def code(everyone, plus_users, plus=False):
+        c = chat_limits.Counts(0, 0, everyone, plus_until=now if plus else None)
+        c.plus_users = plus_users
+        return chat_limits.decide(c, Settings(), now, busy=False).code
+
+    assert code(449, 0) is None  # nobody on plus: nothing is kept back
+    assert code(430, 2) == "service_limit" and code(429, 2) is None
+    assert code(400, 90) == "service_limit" and code(399, 90) is None
+    assert code(449, 90, plus=True) is None and code(450, 90, plus=True) == "service_limit"

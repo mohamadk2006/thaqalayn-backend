@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     # Limits that keep the free Gemini quota from running out (app/services/chat_limits.py);
     # 0 = no limit. A question costs two Gemini calls (rewrite and answer).
     chat_daily_limit: int = 10  # questions per asker per day (midnight Pacific)
+    chat_explain_daily_limit: int = 2  # "explain this page" per asker per day
+    # The plus plan (app/services/plans.py), and how many of everyone's questions are kept for
+    # its users at the end of a busy day (at most 10 for each of them).
+    chat_plus_daily_limit: int = 30
+    chat_plus_explain_daily_limit: int = 15
+    chat_plus_reserve: int = 50
     chat_per_minute: int = 3  # questions per asker per minute
     chat_global_daily_limit: int = 450  # questions per day for everyone (500 free requests a model)
     chat_max_chars: int = 500  # longest question

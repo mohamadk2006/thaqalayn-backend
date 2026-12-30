@@ -43,6 +43,10 @@ class ChatRequest(Base):
     who: Mapped[str | None] = mapped_column(Text)
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
+    # What was asked for: "question", "explain" (a page the reader has open) or "book" (a
+    # question inside one book). Each has its own limits (app/services/chat_limits.py).
+    feature: Mapped[str] = mapped_column(Text, nullable=False, server_default="question")
+
     message: Mapped[str] = mapped_column(Text, nullable=False)
     answer: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, nullable=False)

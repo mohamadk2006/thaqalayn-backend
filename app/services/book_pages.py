@@ -61,8 +61,11 @@ def _choose(settings: Settings, rows: list, question: str) -> tuple[object, bool
     return (rows[shared.index(best)], True) if best >= 3 else (rows[0], False)
 
 
-def _around(settings: Settings, row, author: str | None) -> list[dict]:
-    """The page, the one before it and the one after it, as the chat's passages."""
+def _around(
+    settings: Settings, row, author: str | None, labels: dict[int, str] | None = None
+) -> list[dict]:
+    """The page, the one before it and the one after it, as the chat's passages. `labels`: the
+    printed numbers by sequence, when they are known."""
     out = []
     for step in (0, -1, 1):
         sequence = row.sequence + step
@@ -73,7 +76,11 @@ def _around(settings: Settings, row, author: str | None) -> list[dict]:
             text = text[:PAGE_CHARS]
         else:
             text = text[-AROUND_CHARS:] if step < 0 else text[:AROUND_CHARS]
-        number = int(row.page_number) + step
+        if labels is not None:
+            label = labels.get(sequence)
+        else:
+            number = int(row.page_number) + step
+            label = str(number) if number > 0 else None
         out.append(
             {
                 "id": f"p:{row.id}:{sequence}",
@@ -81,7 +88,7 @@ def _around(settings: Settings, row, author: str | None) -> list[dict]:
                 "title": row.title,
                 "author": author,
                 "volume": row.volume,
-                "page": str(number) if number > 0 else None,
+                "page": label,
                 "sequence": sequence,
                 "text": text,
                 "score": 0.0,
@@ -89,6 +96,46 @@ def _around(settings: Settings, row, author: str | None) -> list[dict]:
             }
         )
     return out if out and out[0]["sequence"] == row.sequence else []
+
+
+@dataclass
+class About:
+    """The book a question is asked in, with the page the reader has open if it is about one."""
+
+    id: int
+    work_id: int
+    title: str
+    author: str | None
+    volume: int | None
+    sequence: int | None = None
+    labels: dict[int, str] = field(default_factory=dict)  # sequence -> printed page number
+
+
+async def locate(session: AsyncSession, book_id: int, sequence: int | None) -> About | None:
+    """None when the library has no such (published) book or page."""
+    row = (
+        await session.execute(
+            select(Book.id, Book.work_id, Work.title, Author.name, Book.volume)
+            .join(Work, Work.id == Book.work_id)
+            .outerjoin(Author, Author.id == Work.author_id)
+            .where(Book.id == book_id, Book.is_published.is_(True))
+        )
+    ).first()
+    if row is None:
+        return None
+    about = About(*row, sequence=sequence)
+    if sequence is not None:
+        near = Page.sequence.between(sequence - 1, sequence + 1)
+        pages = select(Page.sequence, Page.page_number).where(Page.book_id == book_id, near)
+        about.labels = {s: number for s, number in await session.execute(pages)}
+        if sequence not in about.labels:
+            return None
+    return about
+
+
+async def open_page(settings: Settings, about: About) -> list[dict]:
+    """The open page and those around it; [] when it holds no text."""
+    return await asyncio.to_thread(_around, settings, about, about.author, about.labels)
 
 
 async def find(
