@@ -9,6 +9,9 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
+from app.api.books import _list_cache
+from app.api.catalog_sync import _version_cache
+from app.config import get_settings
 from app.db import get_sessionmaker
 from app.main import create_app
 
@@ -372,3 +375,44 @@ class TestCategoryOrderSectionAndPins:
     async def test_an_invalid_section_is_refused(self, sync: AsyncClient):
         with pytest.raises(Exception):
             await sql("UPDATE subjects SET section = 'nonsense' WHERE id = :s", s=A)
+
+
+async def test_saved_answers_never_hide_a_change(sync):
+    """With the answers reused, GET /books still shows a change at once: an app that already
+    holds the newer cursor would otherwise never receive it."""
+    app = sync._transport.app
+    app.dependency_overrides[get_settings] = lambda: get_settings().model_copy(
+        update={"catalog_cache_seconds": 60})
+    try:
+        url = "/api/books?limit=200"
+
+        async def title() -> str:
+            for page in range(1, 200):
+                items = (await sync.get(f"{url}&page={page}")).json()["items"]
+                for item in items:
+                    if item["bookId"] == str(IDS[0]):
+                        return item["title"]
+                if not items:
+                    return ""
+            return ""
+
+        first = await sync.get(url)
+        with pytest.MonkeyPatch.context() as patch:  # the second time comes from the saved copy
+            async def fail(*args, **kwargs):
+                raise AssertionError("the list was worked out again")
+
+            patch.setattr("app.services.catalog_service.list_books", fail)
+            again = await sync.get(url)
+        assert again.content == first.content
+        assert again.headers["content-type"] == "application/json"
+
+        assert await title() != "عنوان جديد للاختبار"
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                text("UPDATE books SET title = 'عنوان جديد للاختبار' WHERE id = :id"), {"id": IDS[0]})
+            await session.commit()
+        assert await title() == "عنوان جديد للاختبار"
+    finally:
+        app.dependency_overrides.clear()
+        _list_cache.clear()
+        _version_cache.clear()

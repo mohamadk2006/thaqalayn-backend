@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,9 +15,15 @@ from app.db import get_session
 from app.models import Book
 from app.schemas.catalog import BookOut, PageEnvelope
 from app.schemas.reader import PageResponse, TocResponse
-from app.services import catalog_service, download_cache, reader_service
+from app.services import catalog_service, catalog_sync_service, download_cache, reader_service
+from app.services.response_cache import TTLCache, missing
 
 router = APIRouter(tags=["books"])
+
+# Finished answers of GET /books. Every new phone reads the whole list, about 96 pages of 200
+# books, and working each page out again for each phone filled the server's CPU (2026-12-30).
+_list_cache = TTLCache(maxsize=200)
+_LIST_SECONDS = 3600
 
 
 @router.get("/books", response_model=PageEnvelope[BookOut])
@@ -30,13 +36,25 @@ async def list_books(
     author: int | None = None,
     work: int | None = None,
     session: AsyncSession = Depends(get_session),
-) -> PageEnvelope[BookOut]:
-    items, total = await catalog_service.list_books(
-        session, page=page, limit=limit,
-        subject_id=subject, library_id=library, language=language,
-        author_id=author, work_id=work,
-    )
-    return PageEnvelope(page=page, limit=limit, total=total, items=items)
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    # The key holds the newest change number, so any change to the library makes new answers at
+    # once: with a time limit alone, an app could store the new cursor of /catalog/version
+    # beside an old page of this list and never receive that change. Read before the list, so
+    # an answer is never older than its key says.
+    seq = await catalog_sync_service.latest_seq(session)
+    key = (seq, page, limit, subject, library, language, author, work)
+    body = _list_cache.get(key)
+    if missing(body):
+        items, total = await catalog_service.list_books(
+            session, page=page, limit=limit,
+            subject_id=subject, library_id=library, language=language,
+            author_id=author, work_id=work,
+        )
+        envelope = PageEnvelope[BookOut](page=page, limit=limit, total=total, items=items)
+        body = envelope.model_dump_json(by_alias=True).encode()
+        _list_cache.set(key, body, _LIST_SECONDS if settings.catalog_cache_seconds else 0)
+    return Response(body, media_type="application/json")
 
 
 @router.get("/books/{book_id}", response_model=BookOut)

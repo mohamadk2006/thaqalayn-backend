@@ -54,8 +54,13 @@ async def list_recent_works(
     limit: int = Query(50, ge=1, le=200),
     days: int = Query(90, ge=1, le=365),
     session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
 ) -> Response:
     """Works that gained a book in the last `days`, newest first (docs/recent_works_api.md)."""
+    key = ("recent", page, limit, days)
+    cached = _cache.get(key)
+    if not missing(cached):
+        return json_or_304(request, cached)
     now = dt.datetime.now(dt.UTC)
     rows, total = await recent_works.recent(
         session, now - dt.timedelta(days=days), now, limit, (page - 1) * limit
@@ -72,7 +77,9 @@ async def list_recent_works(
         }
         for w in rows
     ]
-    return json_or_304(request, {"page": page, "limit": limit, "total": total, "items": items})
+    body = {"page": page, "limit": limit, "total": total, "items": items}
+    _cache.set(key, body, settings.catalog_cache_seconds)
+    return json_or_304(request, body)
 
 
 @router.get("/works/{work_id}", response_model=WorkDetailOut)
