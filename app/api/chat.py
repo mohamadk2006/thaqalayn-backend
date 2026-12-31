@@ -45,6 +45,7 @@ from app.services import (
     chat_service,
     push_service,
 )
+from app.services.store import plan_info
 
 router = APIRouter(tags=["chat"])
 
@@ -243,14 +244,14 @@ async def chat_quota(
 ):
     """The asker's questions left today and whether one would be accepted now. Costs nothing:
     no question is asked, and it is not counted."""
-    who, _ = await asker(session, authorization)
+    who, user_id = await asker(session, authorization)
     now = dt.datetime.now(dt.UTC)
     used = await chat_limits.counts(session, who, now)
     verdict = chat_limits.decide(used, settings, now, chat_limits.busy(who))
     explain = chat_limits.decide(used, settings, now, busy=False, explain=True)
     return ChatQuotaOut(
         plan="plus" if used.plus_until else "free",
-        planUntil=used.plus_until.isoformat() if used.plus_until else None,
+        **(await plan_info.describe(session, user_id, now)).fields(),
         pageFeatures=settings.chat_page_features,
         explain=ExplainQuota(limit=explain.limit, remaining=explain.remaining)
         if settings.chat_page_features

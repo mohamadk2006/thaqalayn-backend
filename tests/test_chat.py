@@ -1481,6 +1481,20 @@ async def test_a_bad_book_or_page_is_refused(app, one_book, body, status):
     assert (await _send(app, **body)).status_code == status
 
 
+@pytest.fixture(autouse=True)
+def plan_shown(monkeypatch, request):
+    """What the quota shows of the plan, faked from the faked counts (test_store_rules.py has
+    the real one)."""
+    from app.services.store import plan_info
+
+    async def describe(session, user_id, now):
+        until = request.getfixturevalue("used").plus_until
+        return plan_info.PlanInfo("plus", until, "manual", None, "active") if until else FREE
+
+    FREE = plan_info.PlanInfo()
+    monkeypatch.setattr(plan_info, "describe", describe)
+
+
 async def test_the_quota_tells_the_plan(app, used):
     async def quota():
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -1489,10 +1503,12 @@ async def test_the_quota_tells_the_plan(app, used):
     used.day, used.explained = 4, 1
     free = await quota()
     assert (free["plan"], free["planUntil"], free["askInBook"]) == ("free", None, False)
+    assert (free["planSource"], free["willRenew"], free["planStatus"]) == (None, None, None)
     assert free["remaining"] == 6 and free["explain"] == {"limit": 2, "remaining": 1}
     used.plus_until = dt.datetime(2027, 1, 28, tzinfo=dt.UTC)
     plus = await quota()
     assert plus["plan"] == "plus" and plus["planUntil"].startswith("2027-01-28")
+    assert (plus["planSource"], plus["planStatus"]) == ("manual", "active")
     assert plus["remaining"] == 46 and plus["explain"] == {"limit": 15, "remaining": 14}
     assert plus["askInBook"] is True and plus["pageFeatures"] is True
 

@@ -11,6 +11,8 @@ private topic:
      it (`SIGNIN_PEOPLE`): the emails are not arriving, even if the provider accepted them.
    - **Chatbot:** "BROKEN" alert as soon as the last 5 questions all failed (`CHAT_QUESTIONS`), with
      the reason (quota, credit, overload), and "REACHED" when our own daily limit is used up.
+   - **Stores (Plus):** "FAILING" alert when the talk with Apple or Google failed 3 times in a row:
+     purchases, notifications or the hourly checks (table `store_health`), with the last reason.
    - **Alerts:** after 3 failing minutes; reminds every hour; says when the problem clears.
    - **Restarts:** the API or workbench container when it stops answering (at most every 15 min).
 2. **`.github/workflows/uptime.yml`, on GitHub, every 5 minutes:** the site and the API from

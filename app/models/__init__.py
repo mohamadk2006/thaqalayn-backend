@@ -21,6 +21,7 @@ from app.models.stats import (
     TrafficHour,
     TrafficPeople,
 )
+from app.models.store_purchase import StoreHealth, StorePurchase
 from app.models.library import (
     Author,
     Book,
@@ -71,4 +72,6 @@ __all__ = [
     "TrafficError",
     "TrafficHour",
     "TrafficPeople",
+    "StoreHealth",
+    "StorePurchase",
 ]

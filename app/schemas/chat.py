@@ -67,7 +67,11 @@ class ChatQuotaOut(ChatQuota):
 
     maxChars: int  # longest question (0 = no limit)
     plan: str = "free"  # free | plus
-    planUntil: str | None = None  # when plus ends (UTC, ISO 8601)
+    # the end of the paid period, as the store says it, or of the days given (UTC, ISO 8601)
+    planUntil: str | None = None
+    planSource: str | None = None  # apple | google | manual; on free only with billing_problem
+    willRenew: bool | None = None  # null: not known, or given by hand
+    planStatus: str | None = None  # active | grace | billing_problem; null on free
     # Whether "explain this page" and "ask inside this book" are offered at all; while false,
     # the app shows neither, `explain` is 0 and 0, and a request with `bookId` is a 403.
     pageFeatures: bool = False

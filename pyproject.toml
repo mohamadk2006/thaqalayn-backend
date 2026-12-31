@@ -22,6 +22,8 @@ dependencies = [
     "pymupdf>=1.28.2",
     "httpx[http2]>=0.28",
     "cryptography>=43",
+    "app-store-server-library[async]>=4.0",
+    "google-auth>=2.40",
 ]
 
 [dependency-groups]

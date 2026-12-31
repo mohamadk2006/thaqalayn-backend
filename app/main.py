@@ -34,6 +34,7 @@ from app.api import (
     metadata,
     push,
     search,
+    store,
     sync,
     toc_search,
     works,
@@ -93,6 +94,9 @@ async def _background_jobs(settings) -> None:
 
         if chat_service.configured(settings):
             tasks.append(asyncio.create_task(chat_service.keep_warm(settings)))
+    from app.services.store import checks as store_checks
+
+    tasks.append(asyncio.create_task(store_checks.worker()))
     try:
         await asyncio.gather(*tasks, return_exceptions=True)
     finally:
@@ -194,6 +198,7 @@ def create_app() -> FastAPI:
     app.include_router(announcements.router, prefix="/api")
     app.include_router(account.router, prefix="/api")
     app.include_router(sync.router, prefix="/api")
+    app.include_router(store.router, prefix="/api")
     errors.register(app)
     app.include_router(admin.router)
     app.include_router(admin_stats.router)

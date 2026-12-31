@@ -3,7 +3,7 @@
 #
 # Checks the API, the workbench, the website, the database, Qdrant, the embedder, disk and
 # memory, whether the API is slow, whether people can sign in with an emailed code, and whether
-# the chatbot answers. A check
+# the chatbot answers, and whether the talk with the stores (Plus) works. A check
 # that fails 3 runs in a row (3 minutes; the speed check 5) sends a push alert through ntfy,
 # then a reminder every hour while it stays down, and a "back" message when it recovers.
 # The API and the workbench are restarted when they stop answering (at most once per 15 min);
@@ -195,6 +195,22 @@ if [ -n "$c" ]; then
     fi
   fi
 fi
+
+# Plus bought in the stores: the API counts failures in a row of its talk with Apple and Google
+# (app/services/store/health.py). Alerts at 3: notifications refused or never received, or the
+# stores' own servers or our keys not working. An old failure (3 hours; notifications 26) is let go,
+# as with few buyers nothing may come to clear it. No table yet, or nothing sold: nothing to judge.
+while read -r name failures why; do
+  [ -n "$name" ] || continue
+  if [ "$failures" -ge 3 ]; then
+    record "store-$name" 0 "$failures failures in a row, the last: $why" 1 FAILING
+  else
+    record "store-$name" 1 "" 1
+  fi
+done <<< "$(timeout 20 docker exec huf6d33j3nrd4wr9mx5wn4bv psql -U thaqalayn -d thaqalayn -AtF' ' -c "
+  SELECT name, CASE WHEN last_error_at > now() - CASE WHEN name LIKE '%-notifications'
+                    THEN interval '26 hours' ELSE interval '3 hours' END THEN failures ELSE 0 END,
+         coalesce(last_error, '-') FROM store_health" 2>/dev/null)"
 
 # disk and memory
 used=$(df --output=pcent / | tail -1 | tr -dc 0-9)
