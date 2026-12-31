@@ -1,0 +1,9 @@
+name = "thaqalayn-book-files"
+main = "worker.js"
+compatibility_date = "2026-05-01"
+workers_dev = false
+routes = [{ pattern = "files.thaqalaynlibrary.com", custom_domain = true }]
+
+[[r2_buckets]]
+binding = "BOOKS"
+bucket_name = "thaqalayn-books"

@@ -102,9 +102,9 @@ class Totals:
         if source in ("android", "ios", "browser"):
             who = hashlib.blake2b(ip.encode(), digest_size=6, key=self.salt).digest()
             self.people[day, source].add(who)
-        m = DOWNLOAD.search(path)
+        m = DOWNLOAD.search(path)  # 302: the file itself comes from Cloudflare (book_files.py)
         if m:
-            if status == 200 and method == "GET" and len(m[1]) < 10:
+            if status in (200, 302) and method == "GET" and len(m[1]) < 10:
                 h[2] += 1
                 b = self.books.get((day, int(m[1])))
                 if b is None:

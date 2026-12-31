@@ -210,3 +210,10 @@ async def test_delivery_reads_cloudflares_answer(monkeypatch, answer, expected):
 async def test_delivery_is_off_without_cloudflare():
     settings = Settings(cloudflare_account_id="", cloudflare_email_token="")
     assert await email_delivery.delivery(settings) == {"state": "off"}
+
+
+def test_a_download_sent_to_cloudflare_is_a_download():
+    t = ts.Totals()
+    for status in (200, 302, 404, 429):
+        t.add(line("/api/books/12/download", status=status))
+    assert t.hours[HOUR, "android"][2] == 2 and t.books[DAY, 12][0] == 2

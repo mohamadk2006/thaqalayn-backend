@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +15,13 @@ from app.db import get_session
 from app.models import Book
 from app.schemas.catalog import BookOut, PageEnvelope
 from app.schemas.reader import PageResponse, TocResponse
-from app.services import catalog_service, catalog_sync_service, download_cache, reader_service
+from app.services import (
+    book_files,
+    catalog_service,
+    catalog_sync_service,
+    download_cache,
+    reader_service,
+)
 from app.services.response_cache import TTLCache, missing
 
 router = APIRouter(tags=["books"])
@@ -86,7 +92,7 @@ async def download_book(
     request: Request,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
-) -> FileResponse:
+) -> Response:
     book = (
         await session.execute(
             select(Book.content_path, Book.title).where(
@@ -105,6 +111,11 @@ async def download_book(
     # the whole file.
     await session.close()
 
+    takes_gzip = "gzip" in request.headers.get("accept-encoding", "")
+    if takes_gzip and "range" not in request.headers:
+        if address := book_files.redirect(settings.books_root, book_id, path):
+            return RedirectResponse(address, 302, headers={"cache-control": "no-store"})
+
     plain = FileResponse(
         path,
         media_type="application/json",
@@ -113,7 +124,7 @@ async def download_book(
     )
     # The copy compressed once and saved, unless the client can't take gzip or asks for a
     # part of the file (ranges count in the plain file's bytes).
-    if "gzip" not in request.headers.get("accept-encoding", "") or "range" in request.headers:
+    if not takes_gzip or "range" in request.headers:
         return plain
     packed = await download_cache.compressed(path)
     if packed is None:

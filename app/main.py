@@ -94,9 +94,11 @@ async def _background_jobs(settings) -> None:
 
         if chat_service.configured(settings):
             tasks.append(asyncio.create_task(chat_service.keep_warm(settings)))
+    from app.services import book_files
     from app.services.store import checks as store_checks
 
     tasks.append(asyncio.create_task(store_checks.worker()))
+    tasks.append(asyncio.create_task(book_files.worker()))
     try:
         await asyncio.gather(*tasks, return_exceptions=True)
     finally:
