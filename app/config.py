@@ -95,9 +95,18 @@ class Settings(BaseSettings):
     chat_explain_daily_limit: int = 2  # "explain this page" per asker per day
     # The plus plan (app/services/plans.py), and how many of everyone's questions are kept for
     # its users at the end of a busy day (at most 10 for each of them).
-    chat_plus_daily_limit: int = 30
+    # A plus user's questions are not counted in, nor stopped by, everyone's daily total.
+    chat_plus_daily_limit: int = 50
+    # On a day a plus user needs more: up to this many above the limit, out of the questions
+    # they left unused in the six days before (0 = no extra). Not promised in the stores.
+    chat_plus_extra: int = 50
     chat_plus_explain_daily_limit: int = 15
     chat_plus_reserve: int = 50
+    # The paid backup's cost for plus users, apart from CHAT_BACKUP_MONTHLY_USD: dollars a
+    # calendar month for each user who was on plus in it, shared by all of them.
+    chat_plus_monthly_usd: float = 2.5
+    # "Explain this page" and "ask inside this book" (a request with `bookId`), on any plan.
+    chat_page_features: bool = False
     chat_per_minute: int = 3  # questions per asker per minute
     chat_global_daily_limit: int = 450  # questions per day for everyone (500 free requests a model)
     chat_max_chars: int = 500  # longest question

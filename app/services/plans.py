@@ -5,16 +5,27 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import User
+from app.models.chat import ChatRequest
 from app.models.plan import PlanGrant
 
 
 def in_force(now: dt.datetime):
     return (
         PlanGrant.revoked_at.is_(None) & (PlanGrant.starts_at <= now) & (PlanGrant.ends_at > now)
+    )
+
+
+def asked_on_plus():
+    """SQL: whether a chat_requests row was asked while its user was on plus."""
+    return exists().where(
+        ChatRequest.who == func.concat("u:", PlanGrant.user_id),
+        PlanGrant.starts_at <= ChatRequest.created_at,
+        # least() passes over an empty revoked_at
+        func.least(PlanGrant.ends_at, PlanGrant.revoked_at) > ChatRequest.created_at,
     )
 
 
@@ -29,6 +40,19 @@ async def plus_until(
 async def plus_users(session: AsyncSession, now: dt.datetime) -> int:
     count = select(func.count(func.distinct(PlanGrant.user_id))).where(in_force(now))
     return await session.scalar(count) or 0
+
+
+async def plus_users_since(session: AsyncSession, start: dt.datetime, now: dt.datetime) -> int:
+    """How many users were on plus at some time between `start` and `now`."""
+    return (
+        await session.scalar(
+            select(func.count(func.distinct(PlanGrant.user_id))).where(
+                PlanGrant.starts_at <= now,
+                func.least(PlanGrant.ends_at, PlanGrant.revoked_at) > start,
+            )
+        )
+        or 0
+    )
 
 
 async def give(session: AsyncSession, email: str, days: int, note: str | None) -> PlanGrant | None:

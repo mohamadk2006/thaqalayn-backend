@@ -51,6 +51,7 @@ router = APIRouter(tags=["chat"])
 BUSY = "الخدمة مشغولة الآن، حاول بعد دقيقة."
 FAILED = "تعذّرت الإجابة الآن، حاول مرة أخرى."
 NOT_FOUND = "هذا الكتاب أو الصفحة غير موجود في المكتبة."
+NOT_AVAILABLE = "هذه الميزة غير متاحة حالياً."
 PLUS_ONLY = "السؤال داخل كتاب واحد متاح لمشتركي بلس."
 SEARCH_SLOW = "خدمة البحث في الكتب بطيئة الآن، حاول مرة أخرى بعد قليل."
 OFF = "المحادثة غير مفعّلة على هذا الخادم."
@@ -107,6 +108,8 @@ async def admit(
     if not chat_service.configured(settings):
         return JSONResponse({"detail": OFF}, status_code=503)
     about = None
+    if body.bookId and not settings.chat_page_features:
+        return JSONResponse({"code": "not_available", "detail": NOT_AVAILABLE}, status_code=403)
     if body.bookId:
         about = await book_pages.locate(session, int(body.bookId), body.sequence)
         if about is None:
@@ -203,6 +206,9 @@ async def finish(
 
 def chat_out(result, log_id: int, verdict, conversation_id=None, message_id=None) -> ChatOut:
     usage = result.usage
+    limit, remaining = verdict.limit, max(0, verdict.remaining - 1)
+    if limit and not remaining and verdict.extra:  # that was the last one: the extra begins
+        limit, remaining = limit + verdict.extra, verdict.extra
     return ChatOut(
         id=log_id,
         status=result.status,
@@ -222,8 +228,8 @@ def chat_out(result, log_id: int, verdict, conversation_id=None, message_id=None
         or [],
         timings=result.timings,
         quota=ChatQuota(
-            limit=verdict.limit,
-            remaining=max(0, verdict.remaining - 1) if verdict.limit else 0,
+            limit=limit,
+            remaining=remaining if limit else 0,
             resetAt=verdict.reset_at.isoformat(),
         ),
     )
@@ -245,8 +251,11 @@ async def chat_quota(
     return ChatQuotaOut(
         plan="plus" if used.plus_until else "free",
         planUntil=used.plus_until.isoformat() if used.plus_until else None,
-        explain=ExplainQuota(limit=explain.limit, remaining=explain.remaining),
-        askInBook=bool(used.plus_until),
+        pageFeatures=settings.chat_page_features,
+        explain=ExplainQuota(limit=explain.limit, remaining=explain.remaining)
+        if settings.chat_page_features
+        else ExplainQuota(limit=0, remaining=0),
+        askInBook=bool(used.plus_until) and settings.chat_page_features,
         limit=verdict.limit,
         remaining=verdict.remaining,
         resetAt=verdict.reset_at.isoformat(),

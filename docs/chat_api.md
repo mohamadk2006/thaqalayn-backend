@@ -82,7 +82,7 @@ counted per user, on any device.
 | `daily_limit` | Questions per asker per day, reset at midnight Pacific time, as Google's quotas (08:00 UTC, 07:00 in summer) | 10 |
 | `too_fast` | Questions per asker per minute | 3 |
 | `in_progress` | The asker's previous question is still being answered | 1 at a time |
-| `service_limit` | Everyone's questions today (protects the free Gemini quota); 300 more while the paid backup model is on | 450 |
+| `service_limit` | The free users' questions today (protects the free Gemini quota); 300 more while the paid backup model is on | 450 |
 
 A 200 answer carries `quota: {limit, remaining, resetAt}` so the app can show the questions left. Failed questions do not count against the asker's daily quota. Settings: `CHAT_DAILY_LIMIT`, `CHAT_PER_MINUTE`, `CHAT_GLOBAL_DAILY_LIMIT`, `CHAT_MAX_CHARS` (0 = no limit).
 
@@ -118,18 +118,27 @@ local time. `maxChars`: the longest question (0 = no limit).
 The quota also tells the plan and what it allows:
 
 ```json
-{"plan": "plus", "planUntil": "2027-01-28T10:00:00+00:00", "explain": {"limit": 15, "remaining": 14},
- "askInBook": true}
+{"plan": "plus", "planUntil": "2027-01-28T10:00:00+00:00", "pageFeatures": false,
+ "explain": {"limit": 0, "remaining": 0}, "askInBook": false}
 ```
 
 `plan` is `free` or `plus` (`planUntil` null on free). `limit`/`remaining` above are the questions;
-`explain` is counted apart.
+`explain` is counted apart. While `pageFeatures` is false, show neither "explain this page" nor "ask in this
+book" (`explain` is then 0 and 0, which does not mean "no limit").
 
 ## Plans: explain a page, ask inside a book
 
+Plus is 50 questions a day for now. A plus user who reaches 50 and left questions unused in the six days
+before gets up to 50 more that day (`CHAT_PLUS_EXTRA`): `limit` then goes up (to 100 at most) and `remaining`
+is no longer 0, in the answer's `quota` and in `GET /api/chat/quota`. The app must show the numbers the
+server sends and never count by itself. What the apps need for plus: [plus_api.md](plus_api.md).
+
+The two page features below are built but switched off for everyone
+(`CHAT_PAGE_FEATURES`): a request with `bookId` gets `403 not_available`.
+
 | | free | plus |
 |---|---|---|
-| questions a day | 10 | 30 |
+| questions a day | 10 | 50 |
 | pages explained a day | 2 | 15 |
 | questions inside one book | no | yes (counted as questions) |
 
@@ -150,12 +159,13 @@ Both are the same `POST /api/chat` and `/api/chat/stream`, with two optional fie
 
 | HTTP | `code` | Meaning |
 |------|--------|---------|
+| 403 | `not_available` | the page features are switched off |
 | 403 | `plus_required` | a question inside a book, on the free plan |
 | 404 | `not_found` | no such book or page |
 | 429 | `explain_limit` | today's pages are used up |
 
-On a busy day the last questions of the service are kept for plus users: a free user gets
-`service_limit` a little earlier. Plus is given by hand in `/admin/plans`; the stores come later.
+Plus users never get `service_limit`: their questions are not counted in the free users' daily total, and
+the paid backup model has a budget of its own for them (`CHAT_PLUS_MONTHLY_USD`). Plus is given by hand in `/admin/plans`; the stores come later.
 
 ## Showing the steps: POST /api/chat/stream
 

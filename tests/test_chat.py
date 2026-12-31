@@ -158,8 +158,9 @@ def used(monkeypatch):
 def app(used) -> FastAPI:
     app = create_app()
     settings = Settings(
-        gemini_api_key="g", qdrant_api_key="q", chat_rewrite=False, chat_rerank=False
-    )
+        gemini_api_key="g", qdrant_api_key="q", chat_rewrite=False, chat_rerank=False,
+        chat_page_features=True,
+    )  # fmt: skip
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_session] = lambda: None
     return app
@@ -1175,7 +1176,7 @@ def test_the_day_is_googles(now, start, reset):
 def rewriting(app):
     """The app with the rewrite step on; returns a function giving it Gemini's rewrite answer."""
     app.dependency_overrides[get_settings] = lambda: Settings(
-        gemini_api_key="g", qdrant_api_key="q", chat_word_search=False
+        gemini_api_key="g", qdrant_api_key="q", chat_word_search=False, chat_page_features=True
     )
     return app
 
@@ -1455,7 +1456,7 @@ async def test_a_question_inside_one_book_is_for_plus_and_stays_in_it(
 
     used.plus_until, used.day = dt.datetime.now(dt.UTC), 12
     r = await _send(rewriting, bookId="4541", message="ما معنى التوحيد؟")
-    assert r.status_code == 200 and r.json()["quota"]["remaining"] == 17
+    assert r.status_code == 200 and r.json()["quota"]["remaining"] == 37
     assert logged[0]["result"].feature == "book"
     searches = [s for u, b in calls if "/points/search" in u for s in b["searches"]]
     # one hit is few, and still nothing outside the book is searched
@@ -1492,8 +1493,21 @@ async def test_the_quota_tells_the_plan(app, used):
     used.plus_until = dt.datetime(2027, 1, 28, tzinfo=dt.UTC)
     plus = await quota()
     assert plus["plan"] == "plus" and plus["planUntil"].startswith("2027-01-28")
-    assert plus["remaining"] == 26 and plus["explain"] == {"limit": 15, "remaining": 14}
-    assert plus["askInBook"] is True
+    assert plus["remaining"] == 46 and plus["explain"] == {"limit": 15, "remaining": 14}
+    assert plus["askInBook"] is True and plus["pageFeatures"] is True
+
+
+async def test_the_page_features_can_be_switched_off(app, used, one_book):
+    off = Settings(gemini_api_key="g", qdrant_api_key="q", chat_page_features=False)
+    app.dependency_overrides[get_settings] = lambda: off
+    used.plus_until = dt.datetime(2027, 1, 28, tzinfo=dt.UTC)
+    for body in ({"bookId": "4541", "sequence": 90}, {"bookId": "4541", "message": "سؤال"}):
+        r = await _send(app, **body)
+        assert r.status_code == 403 and r.json()["code"] == "not_available"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        quota = (await client.get("/api/chat/quota", headers=SIGNED_IN)).json()
+    assert (quota["plan"], quota["limit"], quota["askInBook"]) == ("plus", 50, False)
+    assert quota["pageFeatures"] is False and quota["explain"] == {"limit": 0, "remaining": 0}
 
 
 def test_the_last_questions_of_a_busy_day_are_kept_for_plus():
@@ -1507,4 +1521,4 @@ def test_the_last_questions_of_a_busy_day_are_kept_for_plus():
     assert code(449, 0) is None  # nobody on plus: nothing is kept back
     assert code(430, 2) == "service_limit" and code(429, 2) is None
     assert code(400, 90) == "service_limit" and code(399, 90) is None
-    assert code(449, 90, plus=True) is None and code(450, 90, plus=True) == "service_limit"
+    assert code(5000, 90, plus=True) is None  # never stopped by the others' questions

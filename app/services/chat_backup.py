@@ -3,7 +3,8 @@ or failed (app/services/chat_service.py).
 
 Off until OPENAI_API_KEY is set. Each call's price is kept in its usage in chat_requests
 (`costUsd`); once a calendar month (UTC) has cost CHAT_BACKUP_MONTHLY_USD the backup is not
-asked again until the next one, and a full free quota is told to the user as before.
+asked again until the next one, and a full free quota is told to the user as before. Plus users
+have a budget of their own (CHAT_PLUS_MONTHLY_USD for each), which free users cannot use up.
 
 Requests and answers are translated from and to the shape of Gemini's generateContent, so the
 rest of the chat does not know which company answered.
@@ -15,10 +16,12 @@ import datetime as dt
 import json
 import re
 
-from sqlalchemy import text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.models.chat import ChatRequest
+from app.services import plans
 
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 
@@ -40,9 +43,11 @@ def is_backup(settings: Settings, model: str) -> bool:
     return on(settings) and model == settings.chat_backup_model
 
 
-def ready(settings: Settings, spent: float) -> bool:
-    """May the backup be asked, with `spent` dollars gone this month?"""
-    return on(settings) and spent < settings.chat_backup_monthly_usd
+def ready(settings: Settings, spent: float, plus_users: int = 0) -> bool:
+    """May the backup be asked, with `spent` dollars gone this month? With `plus_users` (how
+    many were on plus this month), from the plus budget."""
+    budget = settings.chat_plus_monthly_usd * plus_users or settings.chat_backup_monthly_usd
+    return on(settings) and spent < budget
 
 
 def allow(settings: Settings, allowed: bool) -> Settings:
@@ -50,16 +55,22 @@ def allow(settings: Settings, allowed: bool) -> Settings:
     return settings if allowed else settings.model_copy(update={"openai_api_key": ""})
 
 
-async def spent(session: AsyncSession, now: dt.datetime) -> float:
-    """Dollars the backup has cost since the month began (UTC)."""
-    month = now.astimezone(dt.UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+def month_start(now: dt.datetime) -> dt.datetime:
+    return now.astimezone(dt.UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+async def spent(session: AsyncSession, now: dt.datetime, plus: bool = False) -> float:
+    """Dollars the backup has cost since the month began (UTC), for the free users' questions
+    or, with `plus`, for the plus users'."""
+    usage, rewrite = ChatRequest.usage, ChatRequest.rewrite["usage"]
+    cost = func.coalesce(usage["costUsd"].as_float(), 0) + func.coalesce(
+        rewrite["costUsd"].as_float(), 0
+    )
+    asked = plans.asked_on_plus()
     total = await session.scalar(
-        text(
-            "SELECT sum(coalesce((usage->>'costUsd')::float8, 0)"
-            " + coalesce((rewrite->'usage'->>'costUsd')::float8, 0))"
-            " FROM chat_requests WHERE created_at >= :month"
-        ),
-        {"month": month},
+        select(func.sum(cost)).where(
+            ChatRequest.created_at >= month_start(now), asked if plus else ~asked
+        )
     )
     return float(total or 0)
 

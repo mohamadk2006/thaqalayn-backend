@@ -68,6 +68,9 @@ class ChatQuotaOut(ChatQuota):
     maxChars: int  # longest question (0 = no limit)
     plan: str = "free"  # free | plus
     planUntil: str | None = None  # when plus ends (UTC, ISO 8601)
+    # Whether "explain this page" and "ask inside this book" are offered at all; while false,
+    # the app shows neither, `explain` is 0 and 0, and a request with `bookId` is a 403.
+    pageFeatures: bool = False
     explain: ExplainQuota  # "explain this page", counted apart from the questions
     askInBook: bool = False  # whether the plan allows questions inside one book
     blocked: str | None = None  # why a question would be refused now (the 429 `code`), else null

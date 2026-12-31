@@ -13,7 +13,7 @@ from app.models.account import User
 from app.models.chat import ChatRequest
 from app.models.library import Author, Book, Page, Work
 from app.models.plan import PlanGrant
-from app.services import book_pages, chat_limits, chat_scope, plans
+from app.services import book_pages, chat_backup, chat_limits, chat_scope, plans
 
 NOW = dt.datetime.now(dt.UTC)
 DAY = dt.timedelta(days=1)
@@ -80,6 +80,53 @@ async def test_pages_and_questions_are_counted_apart(session, user):
     await plans.give(session, user.email, 30, None)
     c = await chat_limits.counts(session, who, dt.datetime.now(dt.UTC))
     assert (c.day, c.explained, c.plus_users) == (3, 1, 1) and c.plus_until
+
+
+async def test_plus_questions_and_costs_are_kept_apart_from_the_free_ones(session, user):
+    now, who = dt.datetime.now(dt.UTC), f"u:{user.id}"
+    month = chat_backup.month_start(now)
+    free_before = await chat_backup.spent(session, now)
+    counted = (await chat_limits.counts(session, "c:other", now)).everyone
+    session.add(
+        PlanGrant(
+            user_id=user.id, source="manual", starts_at=now - dt.timedelta(minutes=10),
+            ends_at=now + DAY, revoked_at=now - dt.timedelta(minutes=2),
+        )
+    )  # fmt: skip
+    # one question before plus, one on it, one after it was taken back, one of somebody else
+    for asker, minutes, cost in ((who, 11, 1), (who, 5, 2), (who, 1, 4), ("c:x", 5, 8)):
+        session.add(
+            ChatRequest(who=asker, message="س", status="ok", usage={"costUsd": cost},
+                        created_at=now - dt.timedelta(minutes=minutes))
+        )  # fmt: skip
+    await session.flush()
+    in_month = [c for m, c in ((11, 1), (1, 4), (5, 8)) if now - dt.timedelta(minutes=m) >= month]
+    assert await chat_backup.spent(session, now, plus=True) == 2
+    assert await chat_backup.spent(session, now) - free_before == pytest.approx(sum(in_month))
+    assert (await chat_limits.counts(session, "c:other", now)).everyone - counted == 3
+    assert await plans.plus_users_since(session, month, now) == 1  # taken back, still this month's
+    assert await plans.plus_users(session, now) == 0
+
+
+async def test_the_six_days_before_today_are_counted(session, user):
+    now, who = dt.datetime.now(dt.UTC), f"u:{user.id}"
+    today, first = chat_limits.day_start(now), chat_limits.day_start(now, days=-6)
+    second = dt.timedelta(seconds=1)
+    for at, status, feature in (
+        (first - second, "ok", "question"),  # too old
+        (first, "ok", "question"),
+        (today - second, "no_results", "question"),
+        (today - second, "error", "question"),  # not answered
+        (today - second, "ok", "explain"),
+        (today, "ok", "question"),  # today's
+    ):
+        row = ChatRequest(who=who, message="س", status=status, feature=feature, created_at=at)
+        session.add(row)
+    await session.flush()
+    assert (await chat_limits.counts(session, who, now)).six_days == 0  # not on plus
+    await plans.give(session, user.email, 30, None)
+    on_plus = now + dt.timedelta(seconds=1)  # the plan began after `now` was read
+    assert (await chat_limits.counts(session, who, on_plus)).six_days == 2
 
 
 async def test_the_admin_page_gives_and_takes_back(admin, session, user):

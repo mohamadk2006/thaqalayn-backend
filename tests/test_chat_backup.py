@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from app.api.chat import chat_out
 from app.config import Settings
 from app.models.chat import ChatRequest
 from app.services import chat_backup, chat_limits, chat_service
@@ -158,6 +159,46 @@ def test_more_questions_a_day_while_the_backup_is_on():
     assert code(450, spent=5.0).code == "service_limit"
     assert not code(0, spent=5.0).backup and code(0, spent=5.0).code is None
     assert code(450, openai_api_key="").code == "service_limit"
+
+
+def test_a_plus_user_gets_what_they_left_unused():
+    def verdict(day, six_days=0, plus=True, **changes):
+        c = chat_limits.Counts(day=day, minute=0, everyone=0, six_days=six_days)
+        c.plus_until, c.plus_this_month = (NOW, 1) if plus else (None, 0)
+        v = chat_limits.decide(c, settings(**changes), NOW, busy=False)
+        return v.code, v.limit, v.remaining, v.extra
+
+    assert verdict(10) == (None, 50, 40, 50)  # shown as 50 until it is reached
+    assert verdict(50) == (None, 100, 50, 0)
+    assert verdict(99) == (None, 100, 1, 0)
+    assert verdict(100) == ("daily_limit", 100, 0, 0)
+    assert verdict(50, six_days=280) == (None, 70, 20, 0)  # 20 left unused
+    assert verdict(49, six_days=450) == (None, 50, 1, 0)  # 50 are always theirs
+    assert verdict(50, six_days=300) == ("daily_limit", 50, 0, 0)
+    assert verdict(50, chat_plus_extra=0) == ("daily_limit", 50, 0, 0)
+    assert verdict(10, plus=False) == ("daily_limit", 10, 0, 0)
+    assert verdict(60, chat_plus_daily_limit=0)[0] is None  # 0 = no limit
+
+
+def test_the_answer_to_the_50th_question_shows_the_extra():
+    def quota(remaining, extra, limit=50):
+        v = chat_limits.Verdict(None, limit=limit, remaining=remaining, reset_at=NOW, extra=extra)
+        q = chat_out(chat_service.ChatResult("ج", [], "ok", "m"), 1, v).quota
+        return q.limit, q.remaining
+
+    assert quota(2, 50) == (50, 1) and quota(1, 50) == (100, 50)
+    assert quota(1, 0) == (50, 0) and quota(0, 0, limit=0) == (0, 0)
+
+
+def test_plus_has_a_budget_of_its_own():
+    def verdict(spent, on_plus, plus=True):
+        c = chat_limits.Counts(day=0, minute=0, everyone=9000, backup_spent=spent)
+        c.plus_until, c.plus_this_month = (NOW, on_plus) if plus else (None, 0)
+        return chat_limits.decide(c, settings(), NOW, busy=False)
+
+    assert verdict(9.9, 4).backup and not verdict(10.0, 4).backup  # 4 users, 2.5 dollars each
+    assert verdict(10.0, 4).code is None  # Gemini may still answer
+    assert verdict(1.0, 0, plus=False).code == "service_limit"
 
 
 async def test_the_month_s_cost_is_added_up_from_the_log(session):
