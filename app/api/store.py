@@ -29,6 +29,7 @@ from app.schemas.store import PurchaseIn
 from app.services import auth_service as auth
 from app.services.store import health, plan_info, purchases
 from app.services.store.state import (
+    PurchaseGone,
     PurchaseInvalid,
     PurchaseUnknown,
     StoreUnavailable,
@@ -108,6 +109,10 @@ async def send_purchase(
         found = await purchases.refresh(session, store, environment, purchase_id, submitter=user_id)
     except (PurchaseInvalid, PurchaseUnknown) as exc:
         log.info("%s purchase refused: %s", body.store, exc or type(exc).__name__)
+        if isinstance(exc, WrongApp):
+            await health.refused(body.store, "a purchase for another app id", user_id)
+        elif isinstance(exc, PurchaseUnknown) and not isinstance(exc, PurchaseGone):
+            await health.refused(body.store, "a purchase the store does not know", user_id)
         raise refuse(422, "purchase_invalid") from None
     except StoreUnavailable as exc:
         await health.failed(f"{body.store}-purchases", str(exc))

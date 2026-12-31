@@ -13,6 +13,8 @@ private topic:
      the reason (quota, credit, overload), and "REACHED" when our own daily limit is used up.
    - **Stores (Plus):** "FAILING" alert when the talk with Apple or Google failed 3 times in a row:
      purchases, notifications or the hourly checks (table `store_health`), with the last reason.
+     One "purchase refused" message, at most every 6 hours, for purchases of another app id or
+     unknown to the store (each user counts once).
    - **Alerts:** after 3 failing minutes; reminds every hour; says when the problem clears.
    - **Restarts:** the API or workbench container when it stops answering (at most every 15 min).
 2. **`.github/workflows/uptime.yml`, on GitHub, every 5 minutes:** the site and the API from

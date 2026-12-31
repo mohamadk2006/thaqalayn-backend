@@ -297,6 +297,7 @@ async def test_google_states(google, caplog):
     for answer, error in (
         ((200, subscription(product="other")), PurchaseInvalid),
         ((400, {}), PurchaseInvalid),
+        ((400, {"error": {"message": "It does not match the package name."}}), WrongApp),
         ((410, {}), PurchaseGone),
         ((401, {}), StoreUnavailable),
         ((503, {}), StoreUnavailable),

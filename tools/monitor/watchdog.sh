@@ -210,7 +210,24 @@ while read -r name failures why; do
 done <<< "$(timeout 20 docker exec huf6d33j3nrd4wr9mx5wn4bv psql -U thaqalayn -d thaqalayn -AtF' ' -c "
   SELECT name, CASE WHEN last_error_at > now() - CASE WHEN name LIKE '%-notifications'
                     THEN interval '26 hours' ELSE interval '3 hours' END THEN failures ELSE 0 END,
-         coalesce(last_error, '-') FROM store_health" 2>/dev/null)"
+         coalesce(last_error, '-') FROM store_health WHERE name NOT LIKE 'refused-%'" 2>/dev/null)"
+
+# Purchases refused because the store does not know them or they are for another app id: perhaps a
+# wrong setting of ours, with a buyer left without Plus. One message for the new ones (the API
+# writes each user and reason once), at most every 6 hours.
+now=$(($(date +%s) - 60))  # one being written now is for the next run
+since=$(cat "$DIR/store-refused.last" 2>/dev/null || echo 0)
+if [ $((now - since)) -ge 21600 ]; then
+  refused=$(timeout 20 docker exec huf6d33j3nrd4wr9mx5wn4bv psql -U thaqalayn -d thaqalayn -AtF' ' -c "
+    SELECT count(*), string_agg(DISTINCT last_error, ', ') FROM store_health
+    WHERE name LIKE 'refused-%' AND last_error_at > to_timestamp($since)
+      AND last_error_at <= to_timestamp($now) HAVING count(*) > 0" 2>/dev/null)
+  if [ -n "$refused" ]; then
+    read -r count why <<< "$refused"
+    notify "Thaqalayn: purchase refused" "$count new: $why. Check APPLE_BUNDLE_ID and GOOGLE_PLAY_PACKAGE in Coolify; a buyer may be without Plus." high
+    echo "$now" > "$DIR/store-refused.last"
+  fi
+fi
 
 # disk and memory
 used=$(df --output=pcent / | tail -1 | tr -dc 0-9)

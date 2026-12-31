@@ -104,6 +104,9 @@ class Google:
         if answer.status_code == 404:
             raise PurchaseUnknown
         if answer.status_code == 400:
+            # Google documents no code for another app's token: only its text can tell
+            if "packagename" in answer.text.lower().replace(" ", ""):
+                raise WrongApp("another app")
             raise PurchaseInvalid("Google refused the purchase token")
         if answer.status_code >= 300:
             raise StoreUnavailable(f"Google answered HTTP {answer.status_code}")

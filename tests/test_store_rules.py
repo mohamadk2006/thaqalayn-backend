@@ -28,6 +28,7 @@ from app.services.store.state import (
     PurchaseUnknown,
     State,
     StoreUnavailable,
+    WrongApp,
     plus_end,
 )
 
@@ -93,8 +94,12 @@ def failures(monkeypatch):
     async def worked(name):
         seen.append((name, None))
 
+    async def refused(store, why, user_id):
+        seen.append((f"refused-{store}", why))
+
     monkeypatch.setattr(health, "failed", failed)
     monkeypatch.setattr(health, "worked", worked)
+    monkeypatch.setattr(health, "refused", refused)
     return seen
 
 
@@ -267,6 +272,20 @@ async def test_the_answers_that_are_not_yes(client, session, people, shops, fail
     shops["google"].put(status="active", expires_at=now() + 30 * DAY)
     await told(session, shops["google"], "PURCHASED")  # the payment went through
     assert await plans.plus_until(session, a.id, now()) and shops["google"].acknowledged == ["p1"]
+
+
+async def test_which_refusals_raise_an_alert(client, people, shops, failures):
+    a, shop = people[0], shops["google"]
+    for answer, alert in (
+        (WrongApp("another app or environment"), "a purchase for another app id"),
+        (PurchaseUnknown(), "a purchase the store does not know"),
+        (PurchaseGone(), None),  # over for long
+        (PurchaseInvalid("another product"), None),
+    ):
+        failures.clear()
+        shop.says["p1"] = answer
+        assert (await send(client, a, "google")).status_code == 422
+        assert failures == ([("refused-google", alert)] if alert else [])
 
 
 async def test_ten_a_minute(client, people, shops):
@@ -630,3 +649,27 @@ async def test_failures_in_a_row_are_counted(session):
     async with get_sessionmaker()() as own:
         await own.execute(text("DELETE FROM store_health WHERE name = :name"), {"name": name})
         await own.commit()
+
+
+async def test_a_refused_purchase_is_written_once_without_the_user(session):
+    """However often the app sends it: the watchdog alerts for new rows only."""
+    a, b, store = uuid.uuid4(), uuid.uuid4(), f"test{uuid.uuid4().hex[:8]}"
+    rows = text(
+        "SELECT name, failures, last_error, last_error_at FROM store_health"
+        " WHERE name LIKE :like ORDER BY last_error_at"
+    )
+    like = {"like": f"refused-{store}-%"}
+    try:
+        await health.refused(store, "a purchase for another app id", a)
+        (first,) = (await session.execute(rows, like)).all()
+        for _ in range(5):
+            await health.refused(store, "a purchase for another app id", a)
+        assert (await session.execute(rows, like)).all() == [first]
+        assert first[1:3] == (0, f"{store}: a purchase for another app id")
+        assert str(a) not in str(first) and a.hex not in str(first)
+        await health.refused(store, "a purchase for another app id", b)
+        assert len((await session.execute(rows, like)).all()) == 2
+    finally:
+        async with get_sessionmaker()() as own:
+            await own.execute(text("DELETE FROM store_health WHERE name LIKE :like"), like)
+            await own.commit()
