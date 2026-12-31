@@ -82,4 +82,5 @@ the user's font size.
 
 On `/admin/announcements`, write the alert with your account's email in «تجربة على حساب واحد أولاً»: only
 that account sees it. «نشر للجميع» then shows it to everyone (whoever tested it has its id saved and
-does not see it again). For the new books send a `since` of some days ago.
+does not see it again). «إعادة نشر التنبيه» sends the same alert as a new one, with a new `id`, so everyone sees it
+once more; the old one stops. For the new books send a `since` of some days ago.

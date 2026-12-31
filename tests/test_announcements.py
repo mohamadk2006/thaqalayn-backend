@@ -69,6 +69,7 @@ async def titles(client, *args, **kwargs):
 
 @pytest.mark.parametrize("method,path", [
     ("GET", ""), ("POST", ""), ("POST", "/new-books"), ("POST", "/1/stop"), ("POST", "/1/publish"),
+    ("POST", "/1/again"),
 ])  # fmt: skip
 async def test_the_page_requires_the_admin_login(client, method, path):
     assert (await client.request(method, "/admin/announcements" + path)).status_code == 401
@@ -204,3 +205,63 @@ def test_titles_follow_arabic_counting():
     assert "11 كتاباً جديداً" in said[11] and "100 كتاب جديد " in said[100]
     assert "103 كتب جديدة" in said[103]
     assert announcements.new_books_title(1, "en") == "A new book in the library"
+
+
+async def _rows():
+    return await run(
+        "SELECT id, active, title, body, button_text, button_url, platforms, below_version,"
+        " required, test_email, starts_at, ends_at FROM announcements WHERE kind <> 'new_books'"
+        " ORDER BY id"
+    )
+
+
+async def test_an_alert_published_again_is_a_new_one(client):
+    await create(
+        client, kind="update", platforms=["android"], button_url=STORE, below_version="1.1"
+    )
+    (first,) = await _rows()
+    r = await client.post(f"/admin/announcements/{first.id}/again", auth=login())
+    assert r.status_code == 303 and r.headers["location"].endswith("done=again")
+    old, new = await _rows()
+    assert (old.id, old.active, new.active) == (first.id, False, True)
+    assert new.id > old.id and new[2:10] == old[2:10] and new.ends_at is None
+    r = await client.get("/api/announcements", params={"platform": "android", "version": "1.0.7"})
+    assert [a["id"] for a in r.json()["announcements"]] == [str(new.id)]
+    r = await client.get("/api/announcements", params={"platform": "android", "version": "1.1"})
+    assert r.json()["announcements"] == []  # those who have updated are left alone
+
+
+async def test_published_again_it_lasts_as_long_and_a_test_stays_a_test(client):
+    await create(client, test_email=EMAIL)
+    await run(
+        "UPDATE announcements SET starts_at = now() - interval '9 days',"
+        " ends_at = now() - interval '2 days' WHERE kind <> 'new_books'"
+    )
+    (ended,) = await _rows()
+    await client.post(f"/admin/announcements/{ended.id}/again", auth=login())
+    new = (await _rows())[1]
+    assert new.ends_at - new.starts_at == dt.timedelta(days=7) and new.test_email == EMAIL
+    assert abs(new.starts_at - dt.datetime.now(dt.UTC)) < dt.timedelta(seconds=20)
+
+
+async def test_which_alerts_have_the_button_to_publish_again(client):
+    async def has_button():
+        page = (await client.get("/admin/announcements", auth=login())).text
+        return "إعادة نشر التنبيه</button>" in page
+
+    assert not await has_button()
+    await create(client)
+    assert await has_button()
+    await run("UPDATE announcements SET starts_at = now() + interval '1 day' WHERE kind='message'")
+    assert not await has_button()  # not begun yet
+    await run("DELETE FROM announcements WHERE kind = 'message'")
+    await create(
+        client, kind="update", platforms=["ios"], button_url=STORE, below_version="2", required="1"
+    )
+    assert not await has_button()  # required and running: shown at every opening anyway
+    await run("UPDATE announcements SET active = false WHERE kind = 'update'")
+    assert await has_button()
+    book = (await run("SELECT id FROM announcements WHERE kind = 'new_books'"))[0].id
+    for id_ in (book, 10**9):
+        r = await client.post(f"/admin/announcements/{id_}/again", auth=login())
+        assert r.status_code == 404

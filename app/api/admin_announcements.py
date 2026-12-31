@@ -31,6 +31,7 @@ DONE = {
     "test": "أُرسل إلى حساب التجربة فقط. بعد التأكد منه اضغط «نشر للجميع».",
     "live": "تم النشر: يظهر عند فتح التطبيق.",
     "stopped": "تم الإيقاف.",
+    "again": "أُعيد نشر التنبيه: يظهر مرة أخرى عند فتح التطبيق، وأُوقف التنبيه السابق.",
     "saved": "تم الحفظ.",
 }
 _STYLE = """<style>
@@ -92,6 +93,12 @@ def _row(a: Announcement, now: dt.datetime) -> str:
         buttons += _button(a, "publish", "نشر للجميع", "نشر هذا التنبيه لجميع المستخدمين؟")
     if running:
         buttons += _button(a, "stop", "إيقاف", "إيقاف هذا التنبيه؟")
+    # Not for one still to begin, nor a required update shown now: that comes at every opening
+    if a.starts_at <= now and not (running and a.required):
+        whom = "لحساب التجربة" if a.test_email else "لجميع المستخدمين، ومنهم من رآه من قبل"
+        buttons += _button(
+            a, "again", "إعادة نشر التنبيه", f"إظهار هذا التنبيه مرة أخرى {whom}؟"
+        )
     extra = ""
     if a.kind == "update":
         extra = f"<br><small>للإصدارات الأقدم من {escape(a.below_version)}"
@@ -309,3 +316,28 @@ async def publish(id_: int, session: AsyncSession = Depends(get_session)) -> Red
 async def stop(id_: int, session: AsyncSession = Depends(get_session)) -> RedirectResponse:
     await _change(session, id_, active=False)
     return _back("stopped")
+
+
+@router.post("/{id_}/again")
+async def again(id_: int, session: AsyncSession = Depends(get_session)) -> RedirectResponse:
+    """The same alert as a new one, from now and for as long as before. The apps remember the ids
+    they have shown, so only a new id is shown again; the old alert stops."""
+    old = await session.scalar(
+        select(Announcement)
+        .where(Announcement.id == id_, Announcement.kind != "new_books")
+        .with_for_update()
+    )
+    if old is None:
+        raise HTTPException(404, "Unknown announcement")
+    now = dt.datetime.now(dt.UTC)
+    session.add(
+        Announcement(
+            kind=old.kind, title=old.title, body=old.body, button_text=old.button_text,
+            button_url=old.button_url, platforms=old.platforms, below_version=old.below_version,
+            required=old.required, test_email=old.test_email, starts_at=now,
+            ends_at=now + (old.ends_at - old.starts_at) if old.ends_at else None,
+        )
+    )  # fmt: skip
+    old.active = False
+    await session.commit()
+    return _back("again")
