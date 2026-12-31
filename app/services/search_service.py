@@ -381,18 +381,24 @@ async def _find_pages(session, conditions, expanding, params, order, rank, wante
     # 2. A phrase on more pages than that is a common word: its first matches in the order
     #    are found by taking the books a batch at a time until enough are found, where
     #    sorting all of them timed out at 90 seconds.
+    #    A batch ANDs the word index with the book index, as in step 0. Joined to the books
+    #    instead, it read every page of the batch: a phrase on a little over 1,000 pages, few
+    #    of them in the first books ("المدرسي", 1,480), failed after 48 seconds; now 0.1-0.9
+    #    a batch. The query is in a subselect so that the planner does not guess from its
+    #    words: thinking a phrase rare ("نهج البلاغة", 85,000 pages) it left the book index out.
     await session.execute(text("SET LOCAL gin_fuzzy_search_limit = 0"))
-    batch_sql = statement(f"""
-        SELECT p.id, p.book_id, p.sequence
-        FROM unnest(CAST(:ids AS bigint[])) WITH ORDINALITY AS u(book_id, rn)
-        JOIN pages p ON p.book_id = u.book_id
-        JOIN books b ON b.id = p.book_id AND b.is_published
-        JOIN works w ON w.id = b.work_id
-        LEFT JOIN authors a ON a.id = b.author_id,
-        phraseto_tsquery('{SEARCH_TS_CONFIG}', :normalized_query) q
-        WHERE p.search_tsv @@ q{extra}
-        ORDER BY u.rn, p.sequence
-        LIMIT :take""")  # unchanged: a simpler form of it made the planner rescan the phrase
+    batch_sql = text(f"""
+        WITH m AS MATERIALIZED (  -- by itself: joined at once, it goes by the books again
+            SELECT p.id, p.book_id, p.sequence FROM pages p
+            WHERE p.book_id = ANY(CAST(:ids AS bigint[]))
+              AND p.search_tsv @@ (SELECT phraseto_tsquery('{SEARCH_TS_CONFIG}',
+                                                           :normalized_query)))
+        SELECT m.id, m.book_id, m.sequence FROM m
+        JOIN unnest(CAST(:ids AS bigint[])) WITH ORDINALITY AS u(book_id, rn)
+          ON u.book_id = m.book_id
+        JOIN books b ON b.id = m.book_id AND b.is_published
+        ORDER BY u.rn, m.sequence
+        LIMIT :take""")  # `order` already holds only the filter's books
     words = params["normalized_query"].split()
     index_words = [w for w in words if (common or {}).get(w, 0) < _COMMON_SHARE]
     small_sql = None
