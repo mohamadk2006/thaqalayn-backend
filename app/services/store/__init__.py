@@ -6,7 +6,7 @@ state.py          what a store says about a subscription, in the same words for 
 apple.py          the App Store: its server API and its notifications
 google.py         Google Play: the same
 purchases.py      saves a purchase, ties it to an account, keeps plan_grants in step
-checks.py         the hourly look for notifications that were missed
+checks.py         the hourly look for notifications that were missed; deletes old records
 plan_info.py      what the apps show about a user's plan
 health.py         failures in a row, for the server's alerts
 """

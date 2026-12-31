@@ -118,6 +118,8 @@ async def send_purchase(
         await health.failed(f"{body.store}-purchases", str(exc))
         raise refuse(503, "store_unavailable", 60) from None
     await health.worked(f"{body.store}-purchases")
+    if found.too_old:  # over for more than a year: nothing to save, the app can finish it
+        return await _answer(session, user_id)
     if found.purchase is None:
         raise refuse(403, "test_purchase")
     if found.purchase.user_id != user_id:

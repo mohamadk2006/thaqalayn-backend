@@ -34,6 +34,7 @@ from app.services.store.state import (
     PurchaseUnknown,
     State,
     StoreUnavailable,
+    kept_from,
     plus_end,
 )
 
@@ -56,6 +57,7 @@ def stores() -> dict:
 class Outcome:
     purchase: StorePurchase | None  # None: a test purchase of an account not made for tests
     changed: bool = False  # a purchase known before has another status or end
+    too_old: bool = False  # over for longer than records are kept: not saved (again)
 
 
 async def refresh(
@@ -71,6 +73,9 @@ async def refresh(
         await session.commit()  # nothing stays open or locked while the store answers
         asked = dt.datetime.now(dt.UTC)
         state = await store.fetch(environment, purchase_id)
+        if _too_old(state, asked) and not await _known(session, state):
+            await session.rollback()
+            return Outcome(None, too_old=True)
         row = await _locked(session, state)
         if row.checked_at is None or row.checked_at <= asked:
             break  # else: another answer, asked for after this one, was saved meanwhile
@@ -101,6 +106,20 @@ async def acknowledge(session: AsyncSession, store, row: StorePurchase) -> None:
     await session.commit()
 
 
+def _too_old(state: State, now: dt.datetime) -> bool:
+    """Over for so long that its record is deleted (checks.forget_old): sent again by an app
+    or told late by the store, it must not be saved anew."""
+    dates = [d for d in (state.expires_at, state.revoked_at) if d]
+    return state.status in ("expired", "revoked") and bool(dates) and max(dates) < kept_from(now)
+
+
+async def _known(session: AsyncSession, state: State) -> bool:
+    query = select(StorePurchase.id).where(
+        StorePurchase.store == state.store, StorePurchase.purchase_id == state.purchase_id
+    )
+    return await session.scalar(query) is not None
+
+
 async def _locked(session: AsyncSession, state: State) -> StorePurchase:
     await session.execute(
         insert(StorePurchase)
@@ -110,7 +129,8 @@ async def _locked(session: AsyncSession, state: State) -> StorePurchase:
         )
         .on_conflict_do_nothing(constraint="uq_store_purchases_purchase")
     )  # fmt: skip
-    return await _find(session, state.store, state.purchase_id)
+    row = await _find(session, state.store, state.purchase_id)
+    return row or await _locked(session, state)  # None: deleted as too old in this very moment
 
 
 async def _find(session: AsyncSession, store: str, purchase_id: str) -> StorePurchase | None:

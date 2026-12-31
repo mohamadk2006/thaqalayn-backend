@@ -16,7 +16,7 @@ from app.db import get_session, get_sessionmaker
 from app.main import create_app
 from app.models.account import User
 from app.models.plan import PlanGrant
-from app.models.store_purchase import StorePurchase
+from app.models.store_purchase import StoreHealth, StorePurchase
 from app.services import auth_service, plans
 from app.services.auth_service import Caller
 from app.services.store import checks, health, purchases
@@ -29,6 +29,7 @@ from app.services.store.state import (
     State,
     StoreUnavailable,
     WrongApp,
+    kept_from,
     plus_end,
 )
 
@@ -588,6 +589,224 @@ async def test_a_store_out_of_order_takes_nothing_away(
     await checks.run()
     row = await session.scalar(select(StorePurchase).where(StorePurchase.purchase_id == "p0"))
     assert row.status == "expired"
+
+
+# ── deleted 12 months after the end ─────────────────────────────────────────────────
+
+
+def ago(months):
+    return now() - months * dt.timedelta(days=30.44)
+
+
+async def kept(session):
+    rows = await session.scalars(select(StorePurchase.purchase_id))
+    return set(rows)
+
+
+@pytest.fixture
+async def saved(session, people):
+    """Writes a record as the server would have left it."""
+
+    async def save(purchase_id, status, expires=None, revoked=None, user=people[0], **more):
+        session.add(
+            StorePurchase(
+                store="google", environment="production", product_id="thaqalayn_plus_monthly",
+                purchase_id=purchase_id, status=status, expires_at=expires, revoked_at=revoked,
+                user_id=user and user.id, checked_at=ago(11), **more,
+            )
+        )  # fmt: skip
+        await session.flush()
+
+    return save
+
+
+def test_twelve_months_back():
+    def day(*d):
+        return dt.datetime(*d, 5, tzinfo=dt.UTC)
+
+    assert kept_from(day(2027, 3, 31)) == day(2026, 3, 31)
+    assert kept_from(day(2028, 2, 29)) == day(2027, 2, 28)
+    assert kept_from(day(2027, 12, 1)) == day(2026, 12, 1)
+
+
+async def test_only_what_ended_long_ago_is_deleted(session, saved, failures, checked, caplog):
+    await saved("ended 11 months ago", "expired", ago(11))
+    await saved("ended 13 months ago", "expired", ago(13))
+    await saved("no account any more", "expired", ago(13), user=None)
+    await saved("continued by another", "replaced", ago(13))
+    await saved("refunded long ago", "revoked", ago(13), ago(13.5))
+    await saved("refunded later than its end", "revoked", ago(13), ago(11))
+    await saved("refunded before its end", "revoked", ago(11), ago(13))
+    await saved("refund date alone", "revoked", None, ago(13))
+    await saved("no date at all", "expired")
+    await saved("end still to come", "expired", now() + DAY)
+    for status in ("active", "grace", "hold", "paused", "pending"):
+        await saved(status, status, ago(13))
+    with caplog.at_level("INFO"):
+        assert await checks.forget_old() == 5
+    assert await kept(session) == {
+        "ended 11 months ago", "refunded later than its end", "refunded before its end",
+        "no date at all", "end still to come", "active", "grace", "hold", "paused", "pending",
+    }  # fmt: skip
+    assert [r.getMessage() for r in caplog.records if "old store" in r.getMessage()] == [
+        "old store purchases deleted: 5, refusals: 0"
+    ]
+    assert failures == [("old-purchases", None)]
+    assert await checks.forget_old() == 0  # a second run
+
+
+async def test_records_without_any_date(session, saved, failures, checked):
+    async def undated(name, status, looked_at, made):
+        await saved(name, status, created_at=made)
+        await session.execute(
+            text("UPDATE store_purchases SET checked_at = :t WHERE purchase_id = :p"),
+            {"t": looked_at, "p": name},
+        )
+
+    await undated("closed long ago", "expired", ago(13), ago(14))
+    await undated("never looked at", "expired", None, ago(13))
+    await undated("looked at since", "expired", ago(11), ago(14))
+    await undated("made since", "expired", ago(13), ago(11))
+    for status in ("pending", "revoked", "replaced", "active", "grace", "hold", "paused"):
+        await undated(status, status, ago(13), ago(14))
+    assert await checks.forget_old() == 2
+    assert await kept(session) == {
+        "looked at since", "made since", "pending", "revoked", "replaced", "active", "grace",
+        "hold", "paused",
+    }  # fmt: skip
+    assert await checks.forget_old() == 0
+
+
+async def test_old_refusals_go_and_the_watchdogs_lines_stay(session, failures, checked, caplog):
+    await session.execute(text("DELETE FROM store_health"))
+    old, new = {"last_error": "x", "last_error_at": ago(13)}, {"last_error_at": ago(11)}
+    lines = [
+        f"{store}-{part}"
+        for store in ("apple", "google")
+        for part in ("purchases", "notifications", "checks")
+    ]
+    for name in lines:  # as old as can be, and failing
+        session.add(StoreHealth(name=name, failures=4, last_ok_at=ago(14), **old))
+    session.add(StoreHealth(name="old-purchases", failures=2, last_ok_at=ago(13), **old))
+    session.add(StoreHealth(name="refused-apple-0123456789abcdef", failures=0, **old))
+    session.add(StoreHealth(name="refused-google-0123456789abcdef", failures=0, **old))
+    session.add(StoreHealth(name="refused-google-fedcba9876543210", failures=0, **new))
+    await session.flush()
+    everything = text(
+        "SELECT name, failures, last_error, last_error_at, last_ok_at FROM store_health"
+        " WHERE name NOT LIKE 'refused-%' ORDER BY name"
+    )
+    before = (await session.execute(everything)).all()
+    with caplog.at_level("INFO"):
+        assert await checks.forget_old() == 0
+    assert "old store purchases deleted: 0, refusals: 2" in caplog.text
+    assert (await session.execute(everything)).all() == before and len(before) == 7
+    left = text("SELECT name FROM store_health WHERE name LIKE 'refused-%'")
+    assert list(await session.scalars(left)) == ["refused-google-fedcba9876543210"]
+
+
+async def test_deleting_goes_in_batches_and_once_a_day(session, saved, shops, checked, monkeypatch):
+    monkeypatch.setattr(checks, "BATCH", 2)
+    for n in range(5):
+        await saved(f"p{n}", "expired", ago(13))
+    session.add(StoreHealth(name="old-purchases", failures=0, last_ok_at=now() - 23 * HOUR))
+    await session.flush()
+    assert await checks.forget_old() is None and len(await kept(session)) == 5
+    await session.execute(text("UPDATE store_health SET last_ok_at = now() - interval '25 hours'"))
+    assert await checks.forget_old() == 5 and not await kept(session)
+
+
+async def test_deleting_changes_nobodys_plan(client, session, people, shops, saved, checked):
+    a, b, _ = people
+    by_hand = PlanGrant(user_id=a.id, plan="plus", source="manual", ends_at=now() + 9 * DAY)
+    was = PlanGrant(user_id=a.id, plan="plus", source="google", starts_at=ago(14), ends_at=ago(13))
+    # never so in practice: a purchase that is over while its plus still runs
+    odd = PlanGrant(user_id=b.id, plan="plus", source="google", ends_at=now() + DAY)
+    session.add_all([by_hand, was, odd])
+    await session.flush()
+    await saved("old", "expired", ago(13), grant_id=was.id)
+    await saved("odd", "expired", ago(13), user=b, grant_id=odd.id)
+    shops["apple"].put("new", account=a.id)
+    await send(client, a, "apple", "new")
+    before = [(g.id, g.starts_at, g.ends_at, g.revoked_at) for g in await grants(session, a)]
+    until = [await plans.plus_until(session, u.id, now()) for u in (a, b)]
+    assert await checks.forget_old() == 1
+    assert await kept(session) == {"odd", "new"}
+    after = [(g.id, g.starts_at, g.ends_at, g.revoked_at) for g in await grants(session, a)]
+    assert after == before and len(after) == 3
+    assert [await plans.plus_until(session, u.id, now()) for u in (a, b)] == until
+
+
+@pytest.mark.parametrize("name", ["apple", "google"])
+@pytest.mark.parametrize("status", ["expired", "revoked"])
+async def test_a_deleted_purchase_that_comes_again(
+    client, session, people, shops, failures, checked, name, status
+):
+    a, b, _ = people
+    shop = shops[name]
+    shop.put(account=a.id, expires_at=now() + DAY)
+    await send(client, a, name)
+    shop.put(status=status, auto_renew=False, revoked_at=ago(13) if status == "revoked" else None)
+    await told(session, shop, "EXPIRED")
+    await session.execute(
+        text("UPDATE store_purchases SET expires_at = :t, revoked_at = NULL"), {"t": ago(13)}
+    )
+    shop.put(expires_at=ago(13))
+    assert await checks.forget_old() == 1
+    had = [(g.id, g.ends_at, g.revoked_at) for g in await grants(session, a)]
+    failures.clear()
+
+    # a late notification, also of a refund; then the app, of its buyer and of somebody else
+    assert (await told(session, shop, "EXPIRED")).too_old
+    assert (await told(session, shop, "VOIDED", refund=True, order="o1")).too_old
+    late = Event("p1", "production", "EXPIRED", now())
+    assert (await api._take(session, shop, late)).status_code == 200  # the store stops sending it
+    for who in (a, b, a):
+        answer = await send(client, who, name)
+        assert answer.status_code == 200
+        assert (answer.json()["plan"], answer.json()["purchases"]) == ("free", [])
+    assert not await kept(session)  # not saved again
+    assert [(g.id, g.ends_at, g.revoked_at) for g in await grants(session, a)] == had
+    assert not [why for _, why in failures if why]
+    if name == "google":  # forgotten by Google itself
+        shop.says["p1"] = PurchaseGone()
+        assert (await send(client, a, name)).status_code == 422
+        assert not [why for _, why in failures if why]
+
+
+async def test_a_deleted_subscription_bought_again_gives_plus(
+    client, session, people, shops, saved, checked
+):
+    """Apple keeps the purchase id: what is paid now counts, whatever was deleted."""
+    a, shop = people[0], shops["apple"]
+    shop.put(account=a.id, status="expired", expires_at=ago(13))
+    assert (await told(session, shop)).too_old
+    shop.put(status="active", expires_at=now() + 30 * DAY)
+    await told(session, shop, "SUBSCRIBED.RESUBSCRIBE")
+    (grant,) = await grants(session, a)
+    assert near(grant.starts_at, now()) and grant.ends_at > now()
+
+
+async def test_deleted_in_the_moment_it_is_asked_for(session, people, shops, saved, monkeypatch):
+    a, shop, real, turns = people[0], shops["google"], purchases._find, []
+    await saved("p1", "expired", ago(13))
+    shop.put(account=a.id)
+
+    async def find(session, store, purchase_id):
+        if not turns:
+            turns.append(1)
+            await session.execute(text("DELETE FROM store_purchases"))
+        return await real(session, store, purchase_id)
+
+    monkeypatch.setattr(purchases, "_find", find)
+    assert (await told(session, shop)).purchase.status == "active"
+
+
+async def test_an_old_purchase_refunded_now_is_kept_from_the_refund(session, people, shops):
+    a, shop = people[0], shops["apple"]
+    shop.put(account=a.id, status="revoked", expires_at=ago(13), revoked_at=now())
+    await told(session, shop, "REFUND")
+    assert await kept(session) == {"p1"} and not await grants(session, a)
 
 
 async def test_an_older_answer_does_not_win(client, session, people, shops):

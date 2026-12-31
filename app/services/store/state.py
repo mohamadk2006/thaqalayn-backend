@@ -12,6 +12,19 @@ MARGIN = dt.timedelta(hours=3)
 # without a word ("silent grace period"): as long as the store says active, so do we.
 SILENT = dt.timedelta(hours=24)
 
+KEPT_MONTHS = 12  # a purchase's record is deleted this long after its subscription ended
+
+
+def kept_from(now: dt.datetime) -> dt.datetime:
+    """What ended before this moment is no longer kept."""
+    years, month = divmod(now.year * 12 + now.month - 1 - KEPT_MONTHS, 12)
+    for day in range(now.day, 27, -1):  # 29 February: the 28th, a year before
+        try:
+            return now.replace(year=years, month=month + 1, day=day)
+        except ValueError:
+            continue
+    return now.replace(year=years, month=month + 1)
+
 
 class PurchaseInvalid(Exception):
     """Not a genuine purchase of our product in our app."""
