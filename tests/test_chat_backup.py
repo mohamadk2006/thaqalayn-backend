@@ -215,3 +215,55 @@ async def test_the_month_s_cost_is_added_up_from_the_log(session):
         )
     await session.flush()
     assert await chat_backup.spent(session, NOW) - before == pytest.approx(0.875)
+
+
+def test_letters_of_another_script_are_dropped_from_an_arabic_answer(monkeypatch):
+    chunks = [piece("المقصود: أ意"), piece("ُراد به الدولة. "), piece("Фин"), piece(".", "stop")]
+    streaming(monkeypatch, chunks)
+    got = []
+    result = generate(settings(), on_text=got.append)
+    assert "".join(got).strip() == result.answer == "المقصود: أُراد به الدولة. ."
+    # someone who writes in that script is answered in it, and Latin letters always stay
+    assert chat_service.drop_stray("Что такое терпение?", "Терпение") == "Терпение"
+    assert chat_service.drop_stray("ما هو DNA؟", "الحمض DNA") == "الحمض DNA"
+
+
+@pytest.mark.parametrize(
+    ("message", "author", "kind"),
+    [
+        ("مؤلفات السيد علي السيستاني", "السيد علي السيستاني", "book"),
+        ("ما هي كتب الشيخ المفيد في المكتبة؟", "الشيخ المفيد", "book"),
+        ("مؤلفاته؟", "الشيخ المفيد", "book"),
+        ("في كتب السيد صادق الروحاني", "السيد صادق الروحاني", "content"),  # a follow-up
+        ("كتب الشيخ المفيد عن الغيبة ماذا تقول", "الشيخ المفيد", "content"),
+        ("رأي الشيخ المفيد في الغيبة", "الشيخ المفيد", "content"),
+    ],
+)
+def test_asking_only_for_someones_books_is_a_book_request(web, message, author, kind):
+    said = {"type": "content", "queries": ["كتب"], "keywords": ["ك"], "authors": [author]}
+    web.openai = openai_reply(json.dumps(said, ensure_ascii=False))
+    _, keywords, named, info = chat_service._rewrite(settings(), message)
+    assert info["type"] == kind and named["authors"] == [author]
+    assert ("titleWords" in info and keywords == []) == (kind == "book")
+
+
+def test_the_rewrite_is_told_how_many_books_there_are(web):
+    web.openai = openai_reply('{"type": "help", "reply": "9145", "queries": [], "keywords": []}')
+    chat_service._rewrite(settings(), "كم كتاب هنا؟", facts="\n\nthe library has 9145 books")
+    assert web.calls[-1][1]["messages"][0]["content"].endswith("has 9145 books")
+
+
+async def test_the_number_of_books_is_counted_once_an_hour(monkeypatch):
+    from app import db
+
+    monkeypatch.setattr(chat_service, "_facts", (0.0, ""))
+
+    def down():
+        raise RuntimeError("no database")
+
+    with monkeypatch.context() as m:
+        m.setattr(db, "get_sessionmaker", down)
+        assert await chat_service.library_facts() == ""  # the question goes on without it
+    monkeypatch.setattr(chat_service, "_facts", (chat_service.time.monotonic(), "kept"))
+    monkeypatch.setattr(db, "get_sessionmaker", down)
+    assert await chat_service.library_facts() == "kept"

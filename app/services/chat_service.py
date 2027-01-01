@@ -142,6 +142,7 @@ do not answer, say you do not have that information and that the library's team 
 - You answer in the language of the question. You read text only: no pictures or files.
 - You cannot open, download, change or delete books, files or notes; the user does that in the app.
 - Each user has a limited number of questions a day; the app shows how many are left.
+- Books can be downloaded in the app and read there without internet.
 For "book", "reply" is "", and the library's catalogue is searched with what you write (leave
 "keywords" empty):
 - "books": the titles the user names, without "كتاب" ("التوحيد", "بحار الأنوار"); corrected when
@@ -450,11 +451,33 @@ def _number(value) -> int | None:
 # ── 1. rewrite ──────────────────────────────────────────────────────────────────────
 
 
+# A message that asks for nothing but someone's books: «مؤلفات السيد السيستاني», «ما هي كتبه».
+_HIS_BOOKS = re.compile(r"^(ال)?(مؤلفات|مولفات|تاليفات|تصانيف|مصنفات|كتب)(ه|ة)?$")
+_ASKING = set(
+    "ما هي ماهي هو اريد اعطني اذكر اعرض لي عندك هل توجد يوجد تتوفر جميع كل شنو شو انطيني اكو".split()
+)
+
+
+def only_his_books(question: str, authors: list[str]) -> bool:
+    """Whether the message asks for the named author's books and says nothing else. The rewrite
+    model at times calls it "content", and the answer then guessed his books from their pages."""
+    from app.services.arabic import normalize
+
+    # «في كتب السيد الروحاني» goes on with the question before it: any other «في» stays in `rest`
+    words = re.findall(r"[ء-ي]+", normalize(question).replace("في المكتبه", " "))
+    asked = [w for w in words if _HIS_BOOKS.match(w)]
+    name = set(normalize(" ".join(authors)).split())
+    titles = {"السيد", "الشيخ", "الامام", "سيد", "شيخ"}
+    rest = [w for w in words if w not in asked and w not in _ASKING | name | titles]
+    return bool(authors and asked and not rest)
+
+
 def _rewrite(
-    settings: Settings, question: str, history=None
+    settings: Settings, question: str, history=None, facts: str = ""
 ) -> tuple[list[str], list[str], dict, dict]:
     """(search texts, keywords, {"authors", "books"} named, log record). Never raises. In a
-    follow-up the earlier turns come with the message, so the searches stand on their own."""
+    follow-up the earlier turns come with the message, so the searches stand on their own.
+    `facts`: more that the "help" replies may say (library_facts)."""
     message = (
         f"Previous conversation:\n{format_history(history)}\n\nNew message: {question}"
         if history
@@ -468,7 +491,7 @@ def _rewrite(
         out, info = _json_call(
             settings,
             model,
-            REWRITE_PROMPT,
+            REWRITE_PROMPT + facts,
             message,
             600,
             REWRITE_TIMEOUT,
@@ -488,6 +511,9 @@ def _rewrite(
     named = {"authors": _strings(out.get("authors"), 2), "books": _strings(out.get("books"), 2)}
     kind, reply = out.get("type"), out.get("reply")
     info["type"] = kind if kind in MESSAGE_TYPES else "content"
+    his_books = not named["books"] and only_his_books(question, named["authors"])
+    if info["type"] == "content" and his_books:
+        info["type"], keywords = "book", []
     if (page := _number(out.get("page"))) and named["books"]:
         info["type"], info["page"], info["volume"] = "content", page, _number(out.get("volume"))
     if info["type"] == "book":
@@ -826,6 +852,18 @@ def cut_loop(text: str | None) -> tuple[str | None, bool]:
     return kept.strip() or None, True
 
 
+# Letters of scripts nobody here asked for: the backup model at times drops a Chinese or Russian
+# piece into an Arabic answer («أ意ُراد», «Фин»).
+_STRAY = re.compile(r"[\u0400-\u052f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+")
+
+
+def drop_stray(question: str, text: str) -> str:
+    """`text` without such letters, when the question is in Arabic or Persian and has none."""
+    if _language(question) == "en" or _STRAY.search(question):
+        return text
+    return _STRAY.sub("", text)
+
+
 # Gemini answers that another model may not share: the model is overloaded (503), over our
 # free-tier quota (429), failing (500), or did not answer in time (0).
 RETRY_STATUSES = (0, 429, 500, 503)
@@ -985,7 +1023,8 @@ def _generate(
     def forward(piece: str) -> None:
         nonlocal sent
         sent = True
-        on_text(piece)
+        if piece := drop_stray(question, piece):
+            on_text(piece)
 
     models = chat_models(settings)
     llm_start = time.monotonic()
@@ -1011,7 +1050,7 @@ def _generate(
         result.error = f"{company} {status}: {str(body)[:500]}"
         return
     answer, finish = read_answer(body)
-    answer, looped = cut_loop(answer)
+    answer, looped = cut_loop(answer and drop_stray(question, answer))
     if looped:
         finish = "REPETITION"
     result.answer, result.finish_reason = answer, finish
@@ -1047,6 +1086,42 @@ async def add_authors(passages: list[dict]) -> None:
     for p in passages:
         if name := names.get(str(p.get("bookId"))):
             p["author"] = name
+
+
+FACTS_FOR = 3600  # seconds the numbers below are kept
+_facts: tuple[float, str] = (0.0, "")
+
+
+async def library_facts() -> str:
+    """How many books the library has, for the rewrite step's "help" replies; "" when unknown."""
+    global _facts
+    from sqlalchemy import func, select
+
+    from app.db import get_sessionmaker
+    from app.models.library import Book
+
+    if _facts[1] and time.monotonic() - _facts[0] < FACTS_FOR:
+        return _facts[1]
+    try:
+        async with get_sessionmaker()() as session:
+            volumes, works = (
+                await session.execute(
+                    select(func.count(), func.count(func.distinct(Book.work_id))).where(
+                        Book.is_published.is_(True)
+                    )
+                )
+            ).one()
+    except Exception:  # noqa: BLE001 -- the question can be answered without them
+        logging.getLogger(__name__).warning("could not count the books", exc_info=True)
+        return ""
+    if not works:
+        return ""
+    _facts = (
+        time.monotonic(),
+        f'\n\nOne more fact for "help", when asked how many books there are: the library has '
+        f"{works} books, in {volumes} volumes, all of them in Arabic or Persian.",
+    )
+    return _facts[1]
 
 
 def _ms(t: float) -> int:
@@ -1106,7 +1181,7 @@ async def _ask(
     if settings.chat_rewrite:
         say("rewrite", "start")
         queries, keywords, named, result.rewrite = await asyncio.to_thread(
-            _rewrite, settings, question, history
+            _rewrite, settings, question, history, await library_facts()
         )
         timings["rewriteMs"] = result.rewrite["ms"]
         if about:

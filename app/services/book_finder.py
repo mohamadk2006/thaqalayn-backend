@@ -44,6 +44,15 @@ def _words(name: str) -> list[str]:
     return [w for w in words if w not in FILLER][:8]
 
 
+def _name_words(name: str) -> list[str]:
+    """The words of an author's name, also without a title that has no ال («سيد هادي المدرسي»).
+    With one word left after it, it stays: «سيد قطب» is a name."""
+    words = _words(name)
+    while len(words) > 2 and f"ال{words[0]}" in TITLES:
+        words.pop(0)
+    return words
+
+
 def _has_word(column, word: str):
     """`word` as a whole word of the column, with or without ال (and و، ب، ل before it)."""
     bare = word[2:] if word.startswith("ال") and len(word) > 4 else word
@@ -86,9 +95,12 @@ async def _author_ids(session: AsyncSession, names: list[str]) -> list[int]:
         # a well-known scholar («العراقي», «يوسف البحراني») is found by the table of them
         if known := await scholars.author_ids(session, scholars.meant(name), translations=True):
             author_ids += known
-        elif words := _words(name):
+        elif words := _name_words(name):
             found = list((await session.scalars(select(Author.id).where(_named(words)))).all())
-            if len(words) > 1 and words[-1].startswith("ال"):
+            # «السيد السيستاني» alone is السيد علي: not another of the family, who has his own
+            # books here («محمد رضا السيستاني»)
+            other = found and scholars.meant(words[-1])
+            if len(words) > 1 and words[-1].startswith("ال") and not other:
                 found += (
                     await session.scalars(select(Author.id).where(_family_only(words[-1])))
                 ).all()
@@ -98,7 +110,7 @@ async def _author_ids(session: AsyncSession, names: list[str]) -> list[int]:
 
 async def named_authors(session: AsyncSession, name: str, most: int) -> list[tuple[int, str]]:
     """The authors with this full name, middle names aside; [] for one word, or too many."""
-    words = _words(name)
+    words = _name_words(name)
     if len(words) < 2:
         return []
     query = select(Author.id, Author.name).where(_named(words)).limit(most + 1)

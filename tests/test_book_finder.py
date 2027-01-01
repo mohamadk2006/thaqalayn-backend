@@ -68,6 +68,18 @@ async def test_an_author_is_matched_as_a_name_not_as_scattered_words(library):
     assert await found(library, authors=["الشيخ أحمد سلمان"]) == []
 
 
+async def test_a_title_without_its_article_and_a_scholars_relative(library):
+    assert await found(library, authors=["سيد محمد المجرب"]) == [3]
+    assert book_finder._name_words("سيد قطب") == ["سيد", "قطب"]  # a name, not a title
+    for i, author in ((7_700_021, "السيد السيستاني"), (7_700_022, "السيد محمد رضا السيستاني")):
+        library.add(Author(id=i, name=author, name_norm=normalize(author), death_label="تجربة"))
+    await library.flush()
+    ids = await book_finder._author_ids(library, ["السيد محمد رضا السيستاني"])
+    assert 7_700_022 in ids and 7_700_021 not in ids
+    ids = await book_finder._author_ids(library, ["السيد علي السيستاني"])
+    assert 7_700_021 in ids and 7_700_022 not in ids
+
+
 async def test_a_topic_is_looked_for_in_titles_and_in_the_books_pages(library):
     assert set(await found(library, topics=["الزقزقة"])) == {1, 2, 3, 4}
     assert await found(library, 77000051, 77000041, 77000051, topics=["لا عنوان كهذا"]) == [5, 4]
