@@ -266,6 +266,11 @@ A chat is stored on the server per user, so it follows the account on any device
 answer is added to a chat, and the model sees the chat's last 6 messages when it answers a follow-up
 (the search step reads them too, so «وماذا عن الإمام الصادق؟» is searched as a complete question).
 
+A message about the chat itself («اختصر», «ترجمه إلى الإنجليزية», «أيهم أفضل؟», «ما الفرق بينهما؟») is answered
+from the earlier answers and their sources, without a search: the stream then has no `search` step, as
+for a greeting, and `sources` are the ones those answers named, numbered anew. «المزيد» and «غيرها» are
+searched, and leave out the pages and books already shown.
+
 **Asking.** `POST /api/chat` and `/api/chat/stream` take an optional `conversationId`:
 
 ```json

@@ -82,6 +82,10 @@ async def test_the_first_turn_creates_the_chat_and_a_follow_up_sees_the_turns(us
         assert await chat_history.earlier_turns(s, settings, None) == []
         assert await chat_history.message_count(s, chat) == 6
         assert reply.sources == [SOURCE] and reply.request_id == 7
+        # the answers with their sources, the newest first, without the one not found
+        shown = await chat_history.shown(s, chat)
+        assert [x.text for x in shown] == ["جواب ثالث", "الصبر رأس الإيمان"]
+        assert shown[0].sources == [SOURCE] and await chat_history.shown(s, None) == []
 
 
 async def test_a_chat_is_only_its_owners_and_deleting_hides_it(users):

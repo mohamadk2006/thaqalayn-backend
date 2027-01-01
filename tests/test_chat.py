@@ -111,7 +111,7 @@ def history(monkeypatch):
     """The chats' storage, faked: `earlier` is what the chat has so far, `stored` what was added."""
     from types import SimpleNamespace
 
-    state = SimpleNamespace(earlier=[], stored=[], full=None)
+    state = SimpleNamespace(earlier=[], stored=[], full=None, shown=[])
 
     async def check_room(session, settings, user_id, conversation_id):
         if state.full:
@@ -125,7 +125,11 @@ def history(monkeypatch):
         return SimpleNamespace(), SimpleNamespace(id=100 + len(state.stored))
 
     monkeypatch.setattr(chat_history, "check_room", check_room)
+    async def shown(session, conversation_id):
+        return state.shown
+
     monkeypatch.setattr(chat_history, "earlier_turns", earlier_turns)
+    monkeypatch.setattr(chat_history, "shown", shown)
     monkeypatch.setattr(chat_history, "add_turn", add_turn)
     return state
 
@@ -200,7 +204,7 @@ async def test_answer_with_sources_usage_and_log(app, logged, monkeypatch):
         "thoughtsTokens": None,
         "totalTokens": 940,
     }
-    assert set(body["timings"]) == {"embedMs", "searchMs", "llmMs", "totalMs"}
+    assert set(body["timings"]) == {"embedMs", "searchMs", "pagesMs", "llmMs", "totalMs"}
     # Gemini got the passage, numbered, and the question
     sent = calls[-1][1]["contents"][0]["parts"][0]["text"]
     assert "[1] (الصحيفة السجادية، ج1، ص48)" in sent and sent.endswith(

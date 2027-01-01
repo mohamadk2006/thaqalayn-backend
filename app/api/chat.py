@@ -19,7 +19,7 @@ import asyncio
 import datetime as dt
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -85,6 +85,7 @@ class Admitted:
     is_new: bool
     history: list  # [(role, text)] of the chat so far
     about: book_pages.About | None = None  # the book, or its open page, asked about
+    shown: list = field(default_factory=list)  # its last answers with their sources
 
 
 async def admit(
@@ -145,6 +146,7 @@ async def admit(
         body.conversationId is None,
         history,
         about,
+        await chat_history.shown(session, body.conversationId),
     )
 
 
@@ -284,6 +286,7 @@ async def chat(
             ask.question,
             history=ask.history,
             about=ask.about,
+            shown=ask.shown,
         )
     except chat_service.ChatUnavailable:
         return JSONResponse({"detail": OFF}, status_code=503)
@@ -327,6 +330,7 @@ async def chat_stream(
                 ),
                 history=ask.history,
                 about=ask.about,
+                shown=ask.shown,
             )
             async with get_sessionmaker()() as own_session:
                 _, response = await finish(own_session, ask, result, x_client_id, x_app_version)

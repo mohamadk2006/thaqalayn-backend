@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models.chat import ChatRequest
-from app.services import chat_backup
+from app.services import chat_backup, chat_followup
 from app.services.chat_scope import Scope
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -49,6 +49,7 @@ PASSAGE_RADIUS = 650  # characters each side of a word-search match: a passage o
 RERANK_PASSAGE_CHARS = 1200  # of each candidate shown to the reranker
 MIN_SCOPED_HITS = 3  # fewer vector hits in the named author's or book's pages: use the library
 COMMON_KEYWORD_SHARE = 0.02  # a keyword needs one word on fewer than 2% of all pages
+FULL_PAGES = 4  # the best passages, read as their whole page with what comes before and after
 ANSWER_MAX_TOKENS = 8192  # the answer model's thinking and its answer together
 # The cheap steps are only worth their wait while short: past these the chat goes on without
 # them (the message searched as typed, the merged order).
@@ -75,6 +76,8 @@ SYSTEM_PROMPT = """أنت مساعد في مكتبة الثقلين، وهي م�
   من شرحٍ لكتاب أو تعليقٍ عليه فالقول للشارح لا لصاحب الكتاب المشروح، إلا إذا نقله الشارح عنه.
 - انقل الآيات والأحاديث وأقوال الأئمة كما وردت في المقاطع دون تغيير، ولا تنسب إلى إمام
   أو عالم أو كتاب قولاً غير موجود في المقاطع.
+- انقل صيغة الحكم كما هي («يجوز»، «يحرم»، «الأحوط لزوماً تركه») ولا تقلب عبارتها، واذكر ما يقيّده من شرط أو استثناء.
+- إذا سأل عن رأي عالم وعُرض كلامه متفرقاً فابحث عن خلاصة رأيه وترجيحه، لا عما ينقله عن غيره، وابدأ بها.
 
 ثانياً: ما تضيفه من عندك
 - يجوز لك أن تضيف ما يوضّح الجواب ويكمله: تعريفاً بمصطلح، أو سياقاً تاريخياً عاماً،
@@ -113,14 +116,20 @@ theology, ethics.
 First decide the "type" of the message:
 - "content": it asks about anything a book could answer or mention: religion, history, a person,
   a ruling, a verse, a text to explain, a word, a book's content. ALSO a bare topic or person
-  ("سفيان الثوري", "لبس ازرار ذهب"), a line of poetry or a pasted text, an
-  instruction about the earlier answer ("اختصر", "ترجمه", "أعطني المصدر").
+  ("سفيان الثوري", "لبس ازرار ذهب"), a line of poetry or a pasted text.
 - "book": it wants books themselves: to find, open, read or download one, to know whether the
   library has it, to be recommended some, an author's books, the commentaries on a book, or only a
   book's title ("الكافي"). NOT when it asks what a book says ("تفسير سورة الفجر من مجمع البيان",
   "أعطني حديثاً من كتاب الكافي", "ما رأي الكتب الشيعية في..." are "content").
 - "chat": only a greeting, thanks, a goodbye, small talk, or an announcement without a question
   yet ("كيف حالك", "شكراً", "لدي سؤال").
+- "talk": ONLY when a previous conversation is given and the message is about what was said in it,
+  so that the conversation itself is enough to answer: shorten, translate, simplify or rewrite the
+  answer ("اختصر", "ترجمه"), explain a word or sentence of it, where it is from ("أعطني المصدر"),
+  why or by what order you said it ("وفق ماذا رتبتها"), choose among the things you listed
+  ("أيهم أفضل", "انصحني بواحد", "الثاني عن ماذا؟"), or "you are wrong". NOT when it needs
+  anything new: another scholar's view, another ruling, more evidence, a new person or topic, or
+  more detail than the answer held are "content".
 - "help": about this assistant, the app or the website: how to use it, its limits, a problem with
   a downloaded file, notes, pictures, languages.
 - "distress": the writer says THEY hate their life or existence, want to die or to hurt themselves
@@ -129,13 +138,23 @@ First decide the "type" of the message:
   "أذنبت كثيراً" are "content": the books have much to say to them).
 When unsure between the others, choose "content".
 
+In a conversation, a short message that wants MORE or OTHER than what you gave ("المزيد", "غيرها",
+"أكمل", "بس هذه؟", "هل يوجد غير هذه الكتب؟"), or complains that you found nothing ("لم تجد شيئاً!"),
+is the type of the question it goes on with ("book" when books were listed, else "content"), with
+"more": true. Write the searches for that question's topic again, in clearly different words.
+Otherwise "more" is false.
+
 For "distress", write "reply" in the user's language: two or three warm sentences, no blame and no
 rulings, asking them to talk now to someone they trust or a doctor, and to call their country's
 emergency number if they may be in danger. Leave the search lists empty.
 
 For "chat" and "help", write "reply": the answer the user reads, one or two short friendly
 sentences in the user's language, and leave the search lists empty. Greet back a greeting (return
-the salam to a salam), without a religious topic. In "help" use only these facts, and when they
+the salam to a salam), without a religious topic. When they say how they feel ("أنا مالل"), answer
+like a kind friend and offer one thing from the library, such as a story of the Prophets. Use "chat"
+too when the message points at something ("من اخترعها", "ما حكمها") that neither it nor the
+conversation names: the reply is then one short question asking what they mean. A topic, a name or
+a title alone is never unclear: that is "content" or "book". In "help" use only these facts, and when they
 do not answer, say you do not have that information and that the library's team can help:
 - You are the smart assistant of the Thaqalayn Library (مكتبة الثقلين). You answer questions from
   the library's books and show the source, with the page, of what you say.
@@ -209,7 +228,7 @@ second one?", "explain more", "and in fiqh?"): write the queries and keywords so
 on its own, naming the topic, person or book the conversation is about.
 
 Return only JSON:
-{"type": "content", "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."],
+{"type": "content", "more": false, "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."],
 "books": ["..."], "titleWords": ["..."], "language": "", "volume": 0, "page": 0}"""
 
 
@@ -240,7 +259,7 @@ the question. Order them from most to least useful, at most {top}. Return only J
 {{"best": [numbers]}} -- an empty list if none helps."""
 
 
-MESSAGE_TYPES = ("content", "book", "chat", "help", "distress")  # what the rewrite step says
+MESSAGE_TYPES = ("content", "book", "talk", "chat", "help", "distress")  # what the rewrite step says
 
 # The answer to someone who says in Arabic that they hate their life or want to die. Written by
 # hand, never by a model: the first model answers spoke of sins and the whispers of Satan. In
@@ -335,12 +354,15 @@ def _where(p: dict) -> str:
 
 
 HISTORY_CHARS = 1200  # of each earlier message shown to a model
+LAST_CHARS = 2500  # ... of the last one, for the rewrite step: «الثاني» may be far down a list
 
 
-def format_history(history: list[tuple[str, str]]) -> str:
+def format_history(history: list[tuple[str, str]], last: int = HISTORY_CHARS) -> str:
     """The earlier turns of the chat, as text for a model."""
     who = {"user": "المستخدم", "assistant": "المساعد"}
-    return "\n".join(f"{who.get(role, role)}: {text[:HISTORY_CHARS]}" for role, text in history)
+    sizes = [HISTORY_CHARS] * (len(history) - 1) + [last]
+    turns = zip(history, sizes, strict=True) if history else ()
+    return "\n".join(f"{who.get(role, role)}: {text[:size]}" for (role, text), size in turns)
 
 
 # Said to the answer model when the rerank found no passage that helps: these are the nearest
@@ -359,20 +381,24 @@ REMINDER = (
 )
 
 
-def build_books(question: str, books: list[dict], history=None) -> str:
+def build_books(question: str, books: list[dict], history=None, note: str = "") -> str:
     """The user turn for a book request: the earlier turns, the books found, the request."""
     lines = [
         f"[{n}] {_where(b)}" + (f" ({b['text']})" if b.get("text") else "")
         for n, b in enumerate(books, 1)
     ]
     earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
-    return f"{earlier}الكتب:\n" + "\n".join(lines) + f"\n\nالطلب: {question}"
+    note = f"{note}\n\n" if note else ""
+    return f"{earlier}{note}الكتب:\n" + "\n".join(lines) + f"\n\nالطلب: {question}"
 
 
 def build_contents(question: str, passages: list[dict], history=None, note: str = "") -> str:
     """The user turn Gemini sees: the earlier turns (if any), the numbered passages, then the
     question. `note`: something to tell the model about the passages, before them."""
-    parts = [f"[{n}] ({_where(p)})\n{p.get('text', '')}" for n, p in enumerate(passages, 1)]
+    parts = [
+        f"[{n}] ({_where(p)})\n{p.get('full') or p.get('text', '')}"
+        for n, p in enumerate(passages, 1)
+    ]
     earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
     note = f"{note}\n\n" if note else ""
     return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}\n\n{REMINDER}"
@@ -479,7 +505,7 @@ def _rewrite(
     follow-up the earlier turns come with the message, so the searches stand on their own.
     `facts`: more that the "help" replies may say (library_facts)."""
     message = (
-        f"Previous conversation:\n{format_history(history)}\n\nNew message: {question}"
+        f"Previous conversation:\n{format_history(history, LAST_CHARS)}\n\nNew message: {question}"
         if history
         else question
     )
@@ -498,10 +524,12 @@ def _rewrite(
             temperature=0,  # the same message should be understood the same way each time
         )
         tried.append({"model": model, "status": info["status"]})
-        # busy or over its daily quota: the other model has its own (no retry after a
-        # timeout, the question has waited long enough)
-        if info["status"] in (0, 200):
+        # busy, over its daily quota, or an answer that is not JSON: the other model is asked
+        # (no retry after a timeout, the question has waited long enough)
+        if out is not None or info["status"] == 0:
             break
+        if info["status"] == 200:
+            continue
         if info["status"] not in (429, 500, 503) and not chat_backup.on(settings):
             break
     info["attempts"] = tried
@@ -511,6 +539,10 @@ def _rewrite(
     named = {"authors": _strings(out.get("authors"), 2), "books": _strings(out.get("books"), 2)}
     kind, reply = out.get("type"), out.get("reply")
     info["type"] = kind if kind in MESSAGE_TYPES else "content"
+    if info["type"] == "talk" and (not history or queries or keywords):
+        info["type"] = "content"  # nothing to talk about, or it found what to search
+    if history and out.get("more") is True and info["type"] in ("content", "book"):
+        info["more"] = True
     his_books = not named["books"] and only_his_books(question, named["authors"])
     if info["type"] == "content" and his_books:
         info["type"], keywords = "book", []
@@ -877,9 +909,14 @@ def chat_models(settings: Settings) -> list[str]:
     return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
-def _answer_request(question: str, passages: list[dict], history=None, note="") -> dict:
-    if passages and passages[0].get("kind") == "book":
-        system, user = BOOKS_PROMPT, build_books(question, passages, history)
+def _answer_request(
+    question: str, passages: list[dict], history=None, note="", talk: bool = False
+) -> dict:
+    if talk:
+        system = chat_followup.TALK_PROMPT
+        user = chat_followup.build(question, passages, history, _where)
+    elif passages and passages[0].get("kind") == "book":
+        system, user = BOOKS_PROMPT, build_books(question, passages, history, note)
     else:
         system, user = SYSTEM_PROMPT, build_contents(question, passages, history, note)
     return {
@@ -924,6 +961,7 @@ def _gemini_stream(
     on_text,
     history=None,
     note="",
+    talk: bool = False,
 ) -> tuple[int, dict | str]:
     """Like _gemini, but every piece of the answer goes to `on_text` as Gemini writes it. The
     result has the shape of a generateContent response (the whole text in one part). A stream
@@ -933,7 +971,7 @@ def _gemini_stream(
     finish = None
     lines = _stream_lines(
         GEMINI_URL.format(model=model) + "?alt=sse",
-        _answer_request(question, passages, history, note),
+        _answer_request(question, passages, history, note, talk),
         {"x-goog-api-key": settings.gemini_api_key},
         settings.gemini_attempt_timeout,
     )
@@ -976,25 +1014,32 @@ def _gemini(
     on_text=None,
     history=None,
     note="",
+    talk: bool = False,
 ) -> tuple[int, dict | str]:
     if chat_backup.is_backup(settings, model):
-        return _backup(settings, question, passages, on_text, history, note)
+        return _backup(settings, question, passages, on_text, history, note, talk)
     if on_text:
-        return _gemini_stream(settings, model, question, passages, on_text, history, note)
+        return _gemini_stream(settings, model, question, passages, on_text, history, note, talk)
     return _post(
         GEMINI_URL.format(model=model),
-        _answer_request(question, passages, history, note),
+        _answer_request(question, passages, history, note, talk),
         {"x-goog-api-key": settings.gemini_api_key},
         settings.gemini_attempt_timeout,
     )
 
 
 def _backup(
-    settings: Settings, question: str, passages: list[dict], on_text=None, history=None, note=""
+    settings: Settings,
+    question: str,
+    passages: list[dict],
+    on_text=None,
+    history=None,
+    note="",
+    talk: bool = False,
 ) -> tuple[int, dict | str]:
     """Like _gemini, from the paid backup model."""
-    request = _answer_request(question, passages, history, note)
-    if passages[0].get("kind") != "book":
+    request = _answer_request(question, passages, history, note, talk)
+    if not talk and passages[0].get("kind") != "book":
         request["contents"][0]["parts"][0]["text"] += f"\n\n{chat_backup.DETAIL}"
     if not on_text:
         return chat_backup.ask(_post, settings, request, settings.gemini_attempt_timeout)
@@ -1015,6 +1060,7 @@ def _generate(
     on_text=None,
     history=None,
     note="",
+    talk: bool = False,
 ) -> None:
     """The answer, from the first model that gives one; fills `result`. With `on_text`, the
     answer is streamed to it piece by piece (called from this thread)."""
@@ -1032,7 +1078,7 @@ def _generate(
     for model in models:
         t = time.monotonic()
         status, body = _gemini(
-            settings, model, question, passages, forward if on_text else None, history, note
+            settings, model, question, passages, forward if on_text else None, history, note, talk
         )
         result.attempts.append(
             {"model": model, "status": status, "ms": round((time.monotonic() - t) * 1000)}
@@ -1159,12 +1205,19 @@ async def _find_books(settings: Settings, question: str, rewrite: dict) -> list[
 
 
 async def _ask(
-    settings: Settings, question: str, result: ChatResult, emit=None, history=None, about=None
+    settings: Settings,
+    question: str,
+    result: ChatResult,
+    emit=None,
+    history=None,
+    about=None,
+    shown=None,
 ) -> None:
     """Runs the pipeline. `about` (book_pages.About): the book, or its open page, to answer from. `emit(event)` (optional, called on the event loop) is told each
-    step as it starts and ends: {"step", "state": "start"|"done", ...details}."""
+    step as it starts and ends: {"step", "state": "start"|"done", ...details}. `shown`: the
+    chat's last answers with their sources (chat_followup.Shown), the newest first."""
     from app.db import get_sessionmaker
-    from app.services import chat_scope, scholars
+    from app.services import book_pages, chat_scope, scholars
 
     def say(step: str, state: str, **details) -> None:
         if emit:
@@ -1218,6 +1271,14 @@ async def _ask(
         # a greeting or a question about the app: answered already, no books and no second call
         _reply(result, reply, say, emit)
         return
+    shown = shown or []
+    if result.rewrite.get("type") == "talk":
+        # about the earlier answers: what they were given from again, and no search
+        result.sources, history = chat_followup.renumbered(shown, history)
+        await asyncio.to_thread(book_pages.widen, settings, result.sources[-FULL_PAGES:])
+        await _write_answer(settings, question, result, say, emit, history, talk=True)
+        return
+    more = bool(result.rewrite.get("more") and shown)
     if result.rewrite.get("type") == "book":
         say("search", "start")
         t = time.monotonic()
@@ -1225,8 +1286,13 @@ async def _ask(
         timings["searchMs"] = _ms(t)
         if books:
             say("search", "done", candidates=len(books), byWords=0)
+            note = ""
+            if more:
+                others = chat_followup.leave_out(shown, books)
+                note = chat_followup.more_note(queries) if others else chat_followup.NO_MORE_BOOKS_NOTE
+                books = others or books
             result.sources = books
-            await _write_answer(settings, question, result, say, emit, history)
+            await _write_answer(settings, question, result, say, emit, history, note)
             return
         say("search", "done", candidates=0, byWords=0)
         _reply(result, no_books(question, result.rewrite), say, emit)
@@ -1260,6 +1326,9 @@ async def _ask(
     # the message itself is always searched (without the named author's or book's name, if
     # the search is limited to their books)
     texts = list(dict.fromkeys([scoped_question or question, *queries]))
+    if more and queries:
+        texts = queries  # «المزيد» itself is about nothing
+    most = settings.chat_candidates * (2 if more else 1)  # some were shown already
 
     async def meaning() -> list[dict]:
         t = time.monotonic()
@@ -1269,18 +1338,18 @@ async def _ask(
         if scope and len(scope.groups) > 1:
             lists = await asyncio.gather(
                 *(
-                    asyncio.to_thread(_search, settings, vectors, settings.chat_candidates, books)
+                    asyncio.to_thread(_search, settings, vectors, most, books)
                     for books in scope.groups
                 )
             )
             found = [p for turn in zip_longest(*lists) for p in turn if p]
-            found = found[: settings.chat_candidates]
+            found = found[: most]
         else:
             found = await asyncio.to_thread(
                 _search,
                 settings,
                 vectors,
-                settings.chat_candidates,
+                most,
                 scope.book_ids if scope else None,
             )
         few = len(found) < MIN_SCOPED_HITS
@@ -1288,7 +1357,7 @@ async def _ask(
             # the named author or book holds too little: search the whole library instead
             scope.fallback = True
             result.rewrite["scope"] = scope.info()
-            found = await asyncio.to_thread(_search, settings, vectors, settings.chat_candidates)
+            found = await asyncio.to_thread(_search, settings, vectors, most)
         timings["searchMs"] = _ms(t)
         return found
 
@@ -1304,6 +1373,8 @@ async def _ask(
     if scope and scope.author_ids and not scope.fallback:
         worded = chat_scope.about_them(scope, named["authors"], worded)
     candidates = drop_front_matter(merge_candidates(found, worded), question)
+    if more:
+        candidates = chat_followup.leave_out(shown, candidates) or candidates
     await add_authors(candidates)
     say("search", "done", candidates=len(candidates), byWords=len(worded))
     if not candidates and not cited:
@@ -1321,9 +1392,14 @@ async def _ask(
         have = {(p["bookId"], p["sequence"]) for p in cited}
         others = [p for p in passages if (str(p["bookId"]), p["sequence"]) not in have]
         passages = [*cited, *others][: settings.chat_passages]
+    t = time.monotonic()
+    await asyncio.to_thread(book_pages.widen, settings, passages[:FULL_PAGES])
+    timings["pagesMs"] = _ms(t)
     result.sources = passages
     none_helps = (result.rerank or {}).get("noneHelps") and not cited
     notes = [page_note, NONE_HELPS_NOTE if none_helps else ""]
+    if more:
+        notes.append(chat_followup.more_note(queries))
     if about:
         notes.append(ONE_BOOK_NOTE.format(title=about.title))
     if scope:
@@ -1442,7 +1518,7 @@ def _no_such_page(question: str, page: int, found) -> str:
 
 
 async def _write_answer(
-    settings, question, result, say, emit, history, note="", ending=""
+    settings, question, result, say, emit, history, note="", ending="", talk=False
 ) -> None:
     """The last step: the answer from `result.sources` (passages or books). `ending`: a last
     line of ours, added to a finished answer."""
@@ -1450,7 +1526,7 @@ async def _write_answer(
     loop = asyncio.get_running_loop()
     on_text = (lambda piece: loop.call_soon_threadsafe(emit, {"token": piece})) if emit else None
     await asyncio.to_thread(
-        _generate, settings, question, result.sources, result, on_text, history, note
+        _generate, settings, question, result.sources, result, on_text, history, note, talk
     )
     if ending and result.status == "ok" and result.answer:
         result.answer += f"\n\n{ending}"
@@ -1464,7 +1540,7 @@ def configured(settings: Settings) -> bool:
 
 
 async def answer(
-    settings: Settings, question: str, emit=None, history=None, about=None
+    settings: Settings, question: str, emit=None, history=None, about=None, shown=None
 ) -> ChatResult:
     if not configured(settings):
         raise ChatUnavailable
@@ -1473,7 +1549,7 @@ async def answer(
     if about:
         result.feature = "explain" if about.sequence else "book"
     try:
-        await _ask(settings, question, result, emit, history, about)
+        await _ask(settings, question, result, emit, history, about, shown)
     except Exception as exc:  # noqa: BLE001 -- the embedder or Qdrant failing is logged like any error
         result.status, result.answer = "error", None
         result.error = f"{type(exc).__name__}: {exc}"[:500]

@@ -8,6 +8,7 @@ quotes the page the edition whose page holds those words is taken.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from dataclasses import dataclass, field
 
@@ -17,12 +18,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.models.library import Author, Book, Page, Work
 from app.services import book_finder
-from app.services.arabic import normalize
+from app.services.arabic import find_original_match, normalize
 
 MAX_WORKS = 6  # editions and namesakes of the title looked at
 MAX_READ = 24  # pages read to compare with the quoted words
 PAGE_CHARS = 6000  # of the page itself
 AROUND_CHARS = 1500  # of the end of the page before and the start of the page after
+
+# widen(): the page around a passage found by the search
+WIDE_CHARS = 3600
+BEFORE_CHARS = 500
+AFTER_CHARS = 1000
 
 
 @dataclass
@@ -96,6 +102,54 @@ def _around(
             }
         )
     return out if out and out[0]["sequence"] == row.sequence else []
+
+
+def _place(page: str, passage: str) -> int | None:
+    """Where the passage begins on the page (its words, whatever the diacritics), or None."""
+    words = passage.split()
+    for at in (0, len(words) // 2):
+        if probe := normalize(" ".join(words[at : at + 6])):
+            if found := find_original_match(page, probe):
+                return found.start()
+    return None
+
+
+def widen(settings: Settings, passages: list[dict]) -> None:
+    """_widen, which an unreadable book must not stop: the passages alone can answer."""
+    try:
+        _widen(settings, passages)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("could not read the passages' pages", exc_info=True)
+
+
+def _widen(settings: Settings, passages: list[dict]) -> None:
+    """Gives each passage its whole page ("full"), with the end of the page before and the start
+    of the page after: a passage is ~220 words cut anywhere, and the condition or the exception
+    that matters may be just outside it. "text", which the app shows, stays as it was. One
+    that is not found on its page (the book changed since it was indexed) is left alone."""
+    have = {(str(p["bookId"]), p.get("sequence")) for p in passages}
+    done = set()
+    for p in passages:
+        book, sequence = str(p["bookId"]), p.get("sequence")
+        if p.get("kind") == "book" or p.get("foundBy") == "page" or not sequence:
+            continue
+        if (book, sequence) in done:  # two passages of one page: it is sent once
+            continue
+        page = _text(settings, int(book), sequence) or ""
+        start = _place(page, p.get("text") or "")
+        if start is None:
+            continue
+        done.add((book, sequence))
+        if len(page) > WIDE_CHARS:
+            page = page[max(0, start - WIDE_CHARS // 4) :][:WIDE_CHARS]
+        parts = [page]
+        if (book, sequence - 1) not in have and sequence > 1:
+            if before := (_text(settings, int(book), sequence - 1) or "").strip():
+                parts.insert(0, f"(آخر الصفحة السابقة) …{before[-BEFORE_CHARS:]}")
+        if (book, sequence + 1) not in have:
+            if after := (_text(settings, int(book), sequence + 1) or "").strip():
+                parts.append(f"(أول الصفحة التالية) {after[:AFTER_CHARS]}…")
+        p["full"] = "\n".join(parts)
 
 
 @dataclass

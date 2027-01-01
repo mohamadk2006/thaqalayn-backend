@@ -17,9 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import ApiError
 from app.config import Settings
 from app.models.chat import ChatConversation, ChatMessage, ChatRequest
+from app.services.chat_followup import Shown
 
 TITLE_CHARS = 60
 KEEP_DELETED_DAYS = 30
+SHOWN_ANSWERS = 3  # earlier answers whose sources a follow-up may use
 
 
 def now() -> dt.datetime:
@@ -86,6 +88,23 @@ async def earlier_turns(
         )
     ).all()
     return [(r, t) for r, t in reversed(rows)]
+
+
+async def shown(session: AsyncSession, conversation_id: uuid.UUID | None) -> list[Shown]:
+    """The chat's last answers with their sources, the newest first."""
+    if conversation_id is None:
+        return []
+    rows = await session.execute(
+        select(ChatMessage.text, ChatMessage.sources)
+        .where(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.role == "assistant",
+            ChatMessage.text != "",
+        )
+        .order_by(ChatMessage.id.desc())
+        .limit(SHOWN_ANSWERS)
+    )
+    return [Shown(text, sources or []) for text, sources in rows]
 
 
 async def add_turn(
