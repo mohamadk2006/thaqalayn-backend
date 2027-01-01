@@ -76,60 +76,67 @@ def _require_admin(
 
 # ── HTML shell ──────────────────────────────────────────────────────────────
 
-_PAGE = """<!doctype html>
-<html dir="rtl" lang="ar">
-<head>
-<meta charset="utf-8">
-<title>{title}</title>
-<style>
-  body {{ font-family: Tahoma, -apple-system, sans-serif; margin: 2rem; background: #f7f7f5; color: #222; }}
-  a {{ color: #1a5276; text-decoration: none; }}
-  a:hover {{ text-decoration: underline; }}
-  table {{ border-collapse: collapse; width: 100%; background: white; margin-bottom: 1rem; }}
-  th, td {{ border: 1px solid #ddd; padding: 0.5rem; text-align: right; }}
-  th {{ background: #eee; }}
-  input, select, textarea {{ padding: 0.4rem; margin: 0.2rem 0; width: 100%; max-width: 30rem;
-    box-sizing: border-box; font-family: inherit; }}
-  form {{ background: white; padding: 1rem; margin-bottom: 1.5rem; border: 1px solid #ddd;
-    max-width: 40rem; }}
-  .row {{ margin-bottom: 0.8rem; }}
-  label {{ display: block; font-weight: bold; margin-bottom: 0.2rem; }}
-  button {{ padding: 0.5rem 1.2rem; background: #1a5276; color: white; border: none;
-    cursor: pointer; }}
-  .msg {{ padding: 0.6rem 1rem; margin-bottom: 1rem; border-radius: 3px; }}
-  .msg.ok {{ background: #d4edda; }}
-  .msg.err {{ background: #f8d7da; }}
-  nav {{ margin-bottom: 1.5rem; }}
-  .pager a {{ margin-left: 0.8rem; }}
-  small {{ color: #666; }}
-  .checkbox-group {{ max-height: 14rem; overflow-y: auto; border: 1px solid #ddd;
-    padding: 0.4rem 0.6rem; background: #fafafa; }}
-  .checkbox-row {{ display: block; font-weight: normal; margin: 0.2rem 0; }}
-  .checkbox-row input {{ width: auto; margin-left: 0.5rem; }}
-</style>
-</head>
-<body>
-<nav><a href="/admin">لوحة التحكم</a> &nbsp;|&nbsp; <a href="/admin/stats">الإحصاءات</a>
-&nbsp;|&nbsp; <a href="/admin/chat">مسار المحادثة</a>
-&nbsp;|&nbsp; <a href="/admin/announcements">الإعلانات</a>
-&nbsp;|&nbsp; <a href="/admin/plans">الاشتراكات</a>
-&nbsp;|&nbsp; <a href="/admin/libraries">المكتبات</a>
-&nbsp;|&nbsp; <a href="/admin/books/new">إضافة كتاب</a>
-&nbsp;|&nbsp; <a href="/admin/drafts">مراجعة الكتب المحوّلة</a>
-&nbsp;|&nbsp; <form method="get" action="/admin/search" style="display:inline">
-<input name="q" placeholder="بحث بالعنوان أو المؤلف..." style="width:16rem; display:inline; margin:0">
-</form></nav>
-{body}
-</body>
-</html>"""
+_PAGE = Path(__file__).with_name("admin_page.html")
 
 
-def _render(title: str, body: str) -> HTMLResponse:
-    return HTMLResponse(_PAGE.format(title=escape(title), body=body))
+def _render(title: str, body: str, nav: str = "") -> HTMLResponse:
+    """The page `body` inside admin_page.html; `nav` is the menu entry it belongs to."""
+    waiting = sum(d.get("status") == "submitted" for d in drafts.list_all(_drafts_root()))
+    shell = _PAGE.read_text(encoding="utf-8")
+    shell = shell.replace(f'data-nav="{nav}"', 'aria-current="page"') if nav else shell
+    shell = shell.replace("{{waiting}}", f'<span class="count">{waiting}</span>' if waiting else "")
+    before, after = shell.split("{{body}}")
+    return HTMLResponse(before.replace("{{title}}", escape(title)) + body + after)
 
 
 def _msg(text_: str, ok: bool) -> str:
-    return f'<div class="msg {"ok" if ok else "err"}">{escape(text_)}</div>'
+    return f'<div class="msg {"ok" if ok else "err"}" role="status">{escape(text_)}</div>'
+
+
+def _icon(name: str) -> str:
+    return f'<svg class="i" aria-hidden="true"><use href="#i-{name}"/></svg>'
+
+
+def _table(heads: list[str], rows: list[list], empty: str = "") -> str:
+    """A table that becomes a list of cards on a phone. The cells are HTML; the cells of a
+    column without a name hold its buttons."""
+    if not rows:
+        return f'<p class="muted">{empty}</p>'
+    head = "".join(f"<th>{h or '<span class=vh>إجراء</span>'}</th>" for h in heads)
+    body = "".join(
+        "<tr>" + "".join(
+            f'<td data-l="{h}">{c}</td>' if h else f'<td class="act">{c}</td>'
+            for h, c in zip(heads, row)
+        ) + "</tr>"
+        for row in rows
+    )
+    return f'<table class="rows"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def _pager(page: int, more: bool) -> str:
+    if page == 1 and not more:
+        return ""
+    return (
+        '<div class="pager">'
+        + (f'<a class="btn" href="?page={page - 1}">السابق</a>' if page > 1 else "<span></span>")
+        + f'<span class="muted">صفحة {page}</span>'
+        + (f'<a class="btn" href="?page={page + 1}">التالي</a>' if more else "<span></span>")
+        + "</div>"
+    )
+
+
+def _file(accept: str, hint: str) -> str:
+    return (
+        f'<div class="drop">{_icon("file")}<b>اختر ملف \u200e{accept.split(",")[0]}</b>'
+        f'<small>{hint}</small><input name="file" type="file" accept="{accept}" '
+        f'aria-label="ملف {accept.split(",")[0]}" required></div>'
+    )
+
+
+_OPTIONAL = "<i>(اختياري)</i>"
+_BOOK_ID_FIELD = f"""<details><summary>خيارات إضافية</summary>
+  <label class="f"><span>رقم الكتاب {_OPTIONAL}</span><input name="book_id" type="number">
+  <small>اتركه فارغاً ليُعطى رقماً جديداً.</small></label></details>"""
 
 
 # ── Reused import pipeline (dynamic-loaded, same trick the test suite uses -- the
@@ -191,19 +198,34 @@ async def dashboard(
         GROUP BY s.id, s.title, s.sort_order
         ORDER BY s.sort_order
     """))).all()
-    rows_html = "".join(
-        f'<tr><td><a href="/admin/subjects/{escape(r.id)}">{escape(r.title)}</a></td>'
-        f"<td>{r.work_count}</td><td>{r.book_count}</td></tr>"
+    waiting = sum(d.get("status") == "submitted" for d in drafts.list_all(_drafts_root()))
+    todo = (
+        f'<a class="todo" href="/admin/drafts">{_icon("check")}<span><b>كتب بانتظار مراجعتك: {waiting}</b>'
+        f'<span class="small">حُوّلت ودُققت، وتنتظر النشر</span></span>{_icon("go")}</a>'
+        if waiting else ""
+    )
+    quick = "".join(
+        f'<a href="{href}">{_icon(icon)}{label}</a>'
+        for href, icon, label in (
+            ("/admin/books/new", "plus", "إضافة كتاب"),
+            ("/admin/announcements#new", "bell", "إعلان جديد"),
+            ("/admin/featured", "star", "الكتب المختارة"),
+            ("/admin/stats", "chart", "الإحصاءات"),
+        )
+    )
+    items = "".join(
+        f'<li><a href="/admin/subjects/{escape(r.id)}"><span class="t">{escape(r.title)}</span>'
+        f'<span class="muted small num">العناوين {r.work_count}، المجلدات {r.book_count}</span>'
+        f'{_icon("go")}</a></li>'
         for r in rows
     )
     body = (
-        '<p><a href="/admin/featured">الكتب المختارة &rarr;</a> &nbsp;|&nbsp; '
-        '<a href="/admin/categories">ترتيب التصنيفات &rarr;</a></p>'
-        "<h1>التصنيفات</h1>"
-        "<table><tr><th>التصنيف</th><th>عدد العناوين</th><th>عدد المجلدات</th></tr>"
-        f"{rows_html}</table>"
+        f'<h1>الرئيسية</h1>{todo}<div class="quick">{quick}</div>'
+        '<div class="card"><div class="head"><h2>التصنيفات</h2>'
+        '<a class="link" href="/admin/categories">تغيير الترتيب</a></div>'
+        f'<ul class="list">{items}</ul></div>'
     )
-    return _render("لوحة التحكم", body)
+    return _render("الرئيسية", body, "home")
 
 
 # ── Category order and sections ───────────────────────────────────────────────
@@ -253,45 +275,46 @@ async def category_order(
 ) -> HTMLResponse:
     rows = await _category_list(session)
     last = len(rows) - 1
-    labels = dict(_SECTIONS)
 
-    def button(subject_id: str, action: str, label: str, disabled: bool = False) -> str:
+    def button(subject_id: str, action: str, label: str, direction: str = "", disabled: bool = False) -> str:
+        if direction:
+            name = "للأعلى" if direction == "up" else "للأسفل"
+            attrs = f'class="icon" aria-label="{name}" title="{name}"'
+        else:
+            attrs = ""
         if disabled:
-            return f'<button type="button" disabled>{label}</button>'
+            return f'<button type="button" {attrs} disabled>{label}</button> '
         return (
-            f'<form method="post" action="/admin/categories/{action}" style="display:inline; '
-            f'background:none; border:none; padding:0; margin:0">'
+            f'<form method="post" action="/admin/categories/{action}">'
             f'<input type="hidden" name="subject_id" value="{escape(subject_id)}">'
-            + ('<input type="hidden" name="direction" value="{}">'.format("up" if "▲" in label else "down")
-               if action == "move" else "")
-            + f'<button type="submit">{label}</button></form>'
+            + (f'<input type="hidden" name="direction" value="{direction}">' if direction else "")
+            + f'<button type="submit" {attrs}>{label}</button></form> '
         )
 
-    html, previous_section = [], None
-    for i, r in enumerate(rows):
-        if r.section != previous_section:
-            html.append(f'<tr><th colspan="5">{labels[r.section]}</th></tr>')
-            previous_section = r.section
+    def row(i: int, r) -> list:
         other = "الكتب الأخرى" if r.section == "shia" else "الكتب الشيعية"
         pinned = f"<small>مثبّت: {escape(r.pinned)}</small>" if r.pinned else ""
-        html.append(
-            "<tr>"
-            f"<td>{i + 1}</td>"
-            f"<td>{button(r.id, 'move', '▲', i == 0)} {button(r.id, 'move', '▼', i == last)}</td>"
-            f'<td><a href="/admin/subjects/{escape(r.id)}">{escape(r.title)}</a> {pinned}</td>'
-            f"<td>{r.works}</td>"
-            f"<td>{button(r.id, 'section', 'نقل إلى ' + other)}</td>"
-            "</tr>"
-        )
+        return [
+            f'{i + 1}. <a href="/admin/subjects/{escape(r.id)}">{escape(r.title)}</a>{pinned}',
+            r.works,
+            button(r.id, "move", _icon("up"), "up", i == 0)
+            + button(r.id, "move", _icon("down"), "down", i == last)
+            + button(r.id, "section", "نقل إلى " + other),
+        ]
+
+    cards = "".join(
+        f'<div class="card"><h2>{label}</h2>'
+        + _table(["التصنيف", "العناوين", ""],
+                 [row(i, r) for i, r in enumerate(rows) if r.section == section], "لا توجد تصنيفات.")
+        + "</div>"
+        for section, label in _SECTIONS
+    )
     banner = _msg(ok, True) if ok else ""
     body = (
-        f"{banner}<h1>ترتيب التصنيفات</h1>"
-        "<p><small>هذا الترتيب هو ما يجلبه التطبيق من الخادم. زر ▲/▼ يبدّل التصنيف مع جاره؛ "
-        "وإذا عبر الحدّ بين القسمين انتقل إلى القسم الآخر. «نقل إلى…» ينقله إلى بداية/نهاية القسم الآخر.</small></p>"
-        "<table><tr><th>#</th><th>الترتيب</th><th>التصنيف</th><th>العناوين</th><th>القسم</th></tr>"
-        f"{''.join(html)}</table>"
+        f'{banner}<h1>ترتيب التصنيفات</h1><p class="muted">بهذا الترتيب تظهر في التطبيق. '
+        "السهم يبدّل التصنيف مع جاره، وإذا عبر الحدّ بين القسمين انتقل إلى القسم الآخر.</p>" + cards
     )
-    return _render("ترتيب التصنيفات", body)
+    return _render("ترتيب التصنيفات", body, "categories")
 
 
 @router.post("/categories/move")
@@ -355,29 +378,30 @@ async def featured_list(
     last = len(rows) - 1
 
     def _move_form(work_id: int, direction: str, disabled: bool) -> str:
+        name = "للأعلى" if direction == "up" else "للأسفل"
+        attrs = f'class="icon" aria-label="{name}" title="{name}"'
         if disabled:
-            return f'<button type="button" disabled>{"▲" if direction == "up" else "▼"}</button>'
+            return f'<button type="button" {attrs} disabled>{_icon(direction)}</button> '
         return (
-            f'<form method="post" action="/admin/featured/{work_id}/move" style="display:inline; '
-            f'background:none; border:none; padding:0; margin:0">'
+            f'<form method="post" action="/admin/featured/{work_id}/move">'
             f'<input type="hidden" name="direction" value="{direction}">'
-            f'<button type="submit">{"▲" if direction == "up" else "▼"}</button></form>'
+            f'<button type="submit" {attrs}>{_icon(direction)}</button></form> '
         )
 
-    rows_html = "".join(
-        "<tr>"
-        f'<td>{_move_form(r.work_id, "up", i == 0)} {_move_form(r.work_id, "down", i == last)}</td>'
-        f'<td><a href="/admin/works/{r.work_id}">{escape(r.title)}</a></td>'
-        f"<td>{escape(r.author or '')}</td><td>{escape(r.subject_titles or '')}</td></tr>"
-        for i, r in enumerate(rows)
+    table = _table(
+        ["العنوان", "المؤلف", "التصنيف", ""],
+        [[f'{i + 1}. <a href="/admin/works/{r.work_id}">{escape(r.title)}</a>',
+          escape(r.author or ""), escape(r.subject_titles or ""),
+          _move_form(r.work_id, "up", i == 0) + _move_form(r.work_id, "down", i == last)]
+         for i, r in enumerate(rows)],
+        "لا توجد كتب مختارة بعد. تُضاف من صفحة تعديل الكتاب.",
     )
     body = (
         f"<h1>الكتب المختارة ({len(rows)})</h1>"
-        "<p><small>يحدد هذا الترتيب تسلسل ظهور الكتب في واجهة \"المختارات\" داخل التطبيق.</small></p>"
-        "<table><tr><th>الترتيب</th><th>العنوان</th><th>المؤلف</th><th>التصنيف</th></tr>"
-        f"{rows_html}</table>"
+        '<p class="muted">بهذا الترتيب تظهر في «المختارات» داخل التطبيق.</p>'
+        f'<div class="card">{table}</div>'
     )
-    return _render("الكتب المختارة", body)
+    return _render("الكتب المختارة", body, "featured")
 
 
 @router.post("/featured/{work_id:int}/move")
@@ -414,6 +438,15 @@ async def featured_move(
     return RedirectResponse("/admin/featured", status_code=303)
 
 
+def _works_table(rows, empty: str) -> str:
+    return _table(
+        ["العنوان", "المؤلف", "المجلدات"],
+        [[f'<a href="/admin/works/{r.work_id}">{escape(r.title)}</a>', escape(r.author or ""), r.book_count]
+         for r in rows],
+        empty,
+    )
+
+
 # ── Subject detail: paginated works list ─────────────────────────────────────
 
 
@@ -447,24 +480,13 @@ async def subject_detail(
         {"sid": subject_id, "limit": _PAGE_SIZE, "offset": offset},
     )).all()
 
-    rows_html = "".join(
-        f"<tr><td>{escape(r.title)}</td><td>{escape(r.author or '')}</td>"
-        f"<td>{r.book_count}</td>"
-        f'<td><a href="/admin/works/{r.work_id}">عرض المجلدات</a></td></tr>'
-        for r in rows
-    )
-    pager = (
-        f'<div class="pager">'
-        + (f'<a href="?page={page - 1}">السابق</a>' if page > 1 else "")
-        + (f'<a href="?page={page + 1}">التالي</a>' if len(rows) == _PAGE_SIZE else "")
-        + "</div>"
-    )
+    table = _works_table(rows, "لا توجد عناوين في هذا التصنيف بعد.")
     body = (
-        f"<h1>{escape(subject.title)}</h1>"
-        "<table><tr><th>العنوان</th><th>المؤلف</th><th>عدد المجلدات</th><th></th></tr>"
-        f"{rows_html}</table>{pager}"
+        '<a class="link" href="/admin">الرئيسية</a>'
+        f'<h1>{escape(subject.title)}</h1><div class="card">{table}'
+        f"{_pager(page, len(rows) == _PAGE_SIZE)}</div>"
     )
-    return _render(subject.title, body)
+    return _render(subject.title, body, "categories")
 
 
 # ── Libraries: open-ended, admin-creatable, independent of subjects ─────────
@@ -486,27 +508,26 @@ async def library_list(
     parent_options = "".join(
         f'<option value="{r.id}">{escape(r.title)}</option>' for r in rows
     )
-    rows_html = "".join(
-        f'<tr><td>{"&nbsp;&nbsp;&larr; " if r.parent_id else ""}'
-        f'<a href="/admin/libraries/{r.id}">{escape(r.title)}</a></td>'
-        f"<td>{escape(r.parent_title or '')}</td><td>{r.work_count}</td></tr>"
-        for r in rows
+    table = _table(
+        ["الاسم", "المكتبة الأم", "العناوين"],
+        [[f'<a href="/admin/libraries/{r.id}">{escape(r.title)}</a>', escape(r.parent_title or ""), r.work_count]
+         for r in rows],
+        "لا توجد مكتبات بعد.",
     )
     body = f"""
     <h1>المكتبات</h1>
-    <table><tr><th>الاسم</th><th>المكتبة الأم</th><th>عدد العناوين</th></tr>
-      {rows_html or '<tr><td colspan="3">لا توجد مكتبات بعد</td></tr>'}
-    </table>
-    <h2>إضافة مكتبة جديدة</h2>
-    <form method="post" action="/admin/libraries/new">
-      <div class="row"><label>الاسم</label>
-        <input name="title" required></div>
-      <div class="row"><label>مكتبة أم (اختياري)</label>
-        <select name="parent_id"><option value="">-- بلا --</option>{parent_options}</select></div>
-      <button type="submit">إضافة</button>
+    <div class="card">{table}</div>
+    <form class="card" method="post" action="/admin/libraries/new">
+      <h2>إضافة مكتبة جديدة</h2>
+      <div class="two">
+        <label class="f"><span>الاسم</span><input name="title" required></label>
+        <label class="f"><span>المكتبة الأم {_OPTIONAL}</span>
+          <select name="parent_id"><option value="">بلا</option>{parent_options}</select></label>
+      </div>
+      <button class="main">إضافة</button>
     </form>
     """
-    return _render("المكتبات", body)
+    return _render("المكتبات", body, "libraries")
 
 
 @router.post("/libraries/new")
@@ -554,24 +575,13 @@ async def library_detail(
         {"lid": library_id, "limit": _PAGE_SIZE, "offset": offset},
     )).all()
 
-    rows_html = "".join(
-        f"<tr><td>{escape(r.title)}</td><td>{escape(r.author or '')}</td>"
-        f"<td>{r.book_count}</td>"
-        f'<td><a href="/admin/works/{r.work_id}">عرض المجلدات</a></td></tr>'
-        for r in rows
-    )
-    pager = (
-        f'<div class="pager">'
-        + (f'<a href="?page={page - 1}">السابق</a>' if page > 1 else "")
-        + (f'<a href="?page={page + 1}">التالي</a>' if len(rows) == _PAGE_SIZE else "")
-        + "</div>"
-    )
+    table = _works_table(rows, "لا توجد عناوين في هذه المكتبة بعد.")
     body = (
-        f"<h1>{escape(library.title)}</h1>"
-        "<table><tr><th>العنوان</th><th>المؤلف</th><th>عدد المجلدات</th><th></th></tr>"
-        f"{rows_html or '<tr><td colspan=4>لا توجد عناوين في هذه المكتبة بعد</td></tr>'}</table>{pager}"
+        '<a class="link" href="/admin/libraries">المكتبات</a>'
+        f'<h1>{escape(library.title)}</h1><div class="card">{table}'
+        f"{_pager(page, len(rows) == _PAGE_SIZE)}</div>"
     )
-    return _render(library.title, body)
+    return _render(library.title, body, "libraries")
 
 
 # ── Work detail: its volumes, each linking to the edit page ─────────────────
@@ -598,32 +608,27 @@ async def work_detail(
         """),
         {"wid": work_id},
     )).all()
-    rows_html = "".join(
-        f"<tr><td>{r.volume or '-'}</td><td>{escape(r.title)}</td>"
-        f"<td>{'منشور' if r.is_published else 'غير منشور'}</td>"
-        f"<td>{r.page_count or 0}</td>"
-        f'<td><a href="/admin/books/{r.id}">تعديل</a> | '
-        f'<a href="/admin/books/{r.id}/content">عرض المحتوى</a></td></tr>'
-        for r in rows
+    table = _table(
+        ["العنوان", "المجلد", "الصفحات", "الحالة", ""],
+        [[f'<a href="/admin/books/{r.id}">{escape(r.title)}</a>', r.volume or "-", r.page_count or 0,
+          '<span class="tag good">منشور</span>' if r.is_published else '<span class="tag warn">غير منشور</span>',
+          f'<a class="btn" href="/admin/books/{r.id}">تعديل</a> '
+          f'<a class="btn" href="/admin/books/{r.id}/content">عرض المحتوى</a>']
+         for r in rows],
+        "لا توجد مجلدات.",
     )
     next_volume = max((r.volume or 0 for r in rows), default=0) + 1
     banner = _msg(ok, True) if ok else (_msg(err, False) if err else "")
     body = (
         f"{banner}<h1>{escape(work.title)}</h1>"
-        f"<p>رقم العمل: <strong>{work_id}</strong></p>"
-        "<table><tr><th>المجلد</th><th>العنوان</th><th>الحالة</th><th>الصفحات</th><th></th></tr>"
-        f"{rows_html}</table>"
+        f'<p class="muted">رقم العمل: <strong>{work_id}</strong></p><div class="card">{table}</div>'
+        '<form class="card" method="post" action="/admin/books/new/json" enctype="multipart/form-data">'
         "<h2>إضافة مجلد جديد من ملف JSON</h2>"
-        "<p><small>يأخذ المجلد عنوان هذا العمل ومؤلفه تلقائياً (فيُجمع معه دائماً)، ويُعطى رقماً جديداً.</small></p>"
-        '<form method="post" action="/admin/books/new/json" enctype="multipart/form-data">'
         f'<input type="hidden" name="work_id" value="{work_id}">'
-        '<div class="row"><label>ملف .json</label>'
-        '<input name="file" type="file" accept=".json,application/json" required></div>'
-        f'<div class="row"><label>رقم المجلد</label>'
-        f'<input name="volume" type="number" min="1" value="{next_volume}" required></div>'
-        '<div class="row"><label>رقم الكتاب (اختياري -- يُخصص تلقائياً إذا ترك فارغاً)</label>'
-        '<input name="book_id" type="number"></div>'
-        '<button type="submit">رفع واستيراد</button></form>'
+        + _file(".json,application/json", "يأخذ المجلد عنوان هذا العمل ومؤلفه تلقائياً، ويُعطى رقماً جديداً")
+        + '<label class="f"><span>رقم المجلد</span>'
+        f'<input name="volume" type="number" min="1" value="{next_volume}" required></label>'
+        f'{_BOOK_ID_FIELD}<button class="main" data-busy="جارٍ الرفع…">رفع واستيراد</button></form>'
     )
     return _render(work.title, body)
 
@@ -639,7 +644,7 @@ async def search_works(
 ) -> HTMLResponse:
     q = q.strip()
     if not q:
-        return _render("بحث", "<h1>بحث</h1><p>اكتب عنوان كتاب أو اسم مؤلف للبحث.</p>")
+        return _render("بحث", "<h1>بحث</h1><p class=\"muted\">اكتب عنوان كتاب أو اسم مؤلف للبحث.</p>")
 
     # Escaped so a literal % or _ typed by the admin can't act as a LIKE wildcard.
     pattern = "%" + normalize(q).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -659,15 +664,9 @@ async def search_works(
         {"pattern": pattern},
     )).all()
 
-    rows_html = "".join(
-        f'<tr><td><a href="/admin/works/{r.work_id}">{escape(r.title)}</a></td>'
-        f"<td>{escape(r.author or '')}</td><td>{r.book_count}</td></tr>"
-        for r in rows
-    )
     body = (
         f"<h1>نتائج البحث عن &laquo;{escape(q)}&raquo; ({len(rows)})</h1>"
-        + ("<table><tr><th>العنوان</th><th>المؤلف</th><th>عدد المجلدات</th></tr>"
-           f"{rows_html}</table>" if rows else "<p>لا توجد نتائج.</p>")
+        f'<div class="card">{_works_table(rows, "لا توجد نتائج. جرّب كلمة واحدة من العنوان.")}</div>'
     )
     return _render(f"بحث: {q}", body)
 
@@ -683,10 +682,10 @@ async def _subject_checkboxes(session: AsyncSession, selected: set[str]) -> str:
         text("SELECT id, title FROM subjects ORDER BY sort_order")
     )).all()
     return "".join(
-        f'<label class="checkbox-row"><input type="checkbox" name="subject" '
-        f'value="{escape(r.id)}"{" checked" if r.id in selected else ""}> '
-        f"{escape(r.title)}</label>"
-        for r in rows
+        f'<label class="chip"><input type="checkbox" name="subject" '
+        f'value="{escape(r.id)}"{" checked" if r.id in selected else ""}>'
+        f"<span>{escape(r.title)}</span></label>"
+        for r in sorted(rows, key=lambda r: r.id not in selected)  # the chosen ones first
     )
 
 
@@ -718,12 +717,12 @@ async def _library_checkboxes(session: AsyncSession, selected: set[int]) -> str:
         text("SELECT id, title FROM libraries ORDER BY parent_id NULLS FIRST, sort_order")
     )).all()
     if not rows:
-        return "<p><small>لا توجد مكتبات بعد -- <a href=\"/admin/libraries\">أضف واحدة</a></small></p>"
+        return "<p><small>لا توجد مكتبات بعد. <a href=\"/admin/libraries\">أضف واحدة</a></small></p>"
     return "".join(
-        f'<label class="checkbox-row"><input type="checkbox" name="library" '
-        f'value="{r.id}"{" checked" if r.id in selected else ""}> '
-        f"{escape(r.title)}</label>"
-        for r in rows
+        f'<label class="chip"><input type="checkbox" name="library" '
+        f'value="{r.id}"{" checked" if r.id in selected else ""}>'
+        f"<span>{escape(r.title)}</span></label>"
+        for r in sorted(rows, key=lambda r: r.id not in selected)
     )
 
 
@@ -774,28 +773,31 @@ async def book_edit_form(
     library_options = await _library_checkboxes(session, selected_libraries)
     banner = _msg("تم الحفظ", True) if saved else ""
     body = f"""
+    <a class="link" href="/admin/works/{row.work_id}">كل مجلدات هذا العنوان</a>
+    <div class="head"><h1>{escape(row.title)}</h1>
+      <a class="btn" href="/admin/books/{book_id}/content">عرض المحتوى</a></div>
+    <p class="muted">رقم الكتاب: {book_id}</p>
     {banner}
-    <h1>تعديل الكتاب #{book_id}</h1>
-    <p><a href="/admin/books/{book_id}/content">عرض المحتوى &rarr;</a></p>
     <form method="post" action="/admin/books/{book_id}">
-      <div class="row"><label>العنوان</label>
-        <input name="title" value="{escape(row.title)}" required></div>
-      <div class="row"><label>المؤلف</label>
-        <input name="author" value="{escape(row.author or '')}"></div>
-      <div class="row"><label>التصنيف (يطبق على كل مجلدات هذا العنوان -- يمكن اختيار أكثر من واحد)</label>
-        <div class="checkbox-group">{options}</div></div>
-      <div class="row"><label>المكتبات (مستقلة عن التصنيف -- <a href="/admin/libraries">إدارة المكتبات</a>)</label>
-        <div class="checkbox-group">{library_options}</div></div>
-      <div class="row"><label>رقم المجلد</label>
-        <input name="volume" type="number" value="{row.volume or ''}"></div>
-      <div class="row"><label>
-        <input name="is_published" type="checkbox" style="width:auto"
-          {"checked" if row.is_published else ""}> منشور</label></div>
-      <div class="row"><label>
-        <input name="is_featured" type="checkbox" style="width:auto"
-          {"checked" if row.is_featured else ""}> ضمن الكتب المختارة
-        (يطبق على كل مجلدات هذا العنوان)</label></div>
-      <button type="submit">حفظ</button>
+      <div class="card"><h2>بيانات الكتاب</h2>
+        <label class="f"><span>العنوان</span><input name="title" value="{escape(row.title)}" required></label>
+        <div class="two">
+          <label class="f"><span>المؤلف</span><input name="author" value="{escape(row.author or '')}"></label>
+          <label class="f"><span>رقم المجلد</span>
+            <input name="volume" type="number" value="{row.volume or ''}"></label>
+        </div>
+        <label class="sw"><span><b>منشور</b><small>يظهر الكتاب في التطبيق والموقع</small></span>
+          <input name="is_published" type="checkbox" role="switch" {"checked" if row.is_published else ""}></label>
+      </div>
+      <div class="card"><h2>العمل كاملاً</h2>
+        <p class="muted small">يُطبَّق على كل مجلدات هذا العنوان.</p>
+        <div class="f" role="group" aria-label="التصنيف"><span>التصنيف</span><div class="chips">{options}</div></div>
+        <div class="f" role="group" aria-label="المكتبات"><span>المكتبات</span>
+          <div class="chips">{library_options}</div></div>
+        <label class="sw"><span><b>ضمن الكتب المختارة</b><small>يظهر في «المختارات» داخل التطبيق</small></span>
+          <input name="is_featured" type="checkbox" role="switch" {"checked" if row.is_featured else ""}></label>
+      </div>
+      <div class="save"><button class="main">حفظ التغييرات</button></div>
     </form>
     """
     return _render(f"تعديل #{book_id}", body)
@@ -878,11 +880,10 @@ async def book_content(
     )).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Unknown book")
+    back = f'<a class="link" href="/admin/books/{book_id}">رجوع إلى التعديل</a>'
     if not row.content_path:
         body = (
-            f"<h1>{escape(row.title)}</h1>"
-            "<p>لا يوجد محتوى بعد لهذا الكتاب.</p>"
-            f'<p><a href="/admin/books/{book_id}">&larr; رجوع</a></p>'
+            f'{back}<h1>{escape(row.title)}</h1><div class="card"><p>لا يوجد محتوى بعد لهذا الكتاب.</p></div>'
         )
         return _render(row.title, body)
 
@@ -890,9 +891,7 @@ async def book_content(
     path = _resolve_under_root(settings.books_root, row.content_path)
     if not path.is_file():
         body = (
-            f"<h1>{escape(row.title)}</h1>"
-            "<p>سجل المحتوى موجود في قاعدة البيانات لكن الملف غير موجود على القرص.</p>"
-            f'<p><a href="/admin/books/{book_id}">&larr; رجوع</a></p>'
+            f'{back}<h1>{escape(row.title)}</h1><div class="card"><p>سجل المحتوى موجود في قاعدة البيانات لكن الملف غير موجود على القرص.</p></div>'
         )
         return _render(row.title, body)
 
@@ -900,30 +899,25 @@ async def book_content(
     pages = sorted(content.get("pages", []), key=lambda p: p.get("sequence", 0))
     if not pages:
         body = (
-            f"<h1>{escape(row.title)}</h1>"
-            "<p>لا توجد صفحات في هذا الملف.</p>"
-            f'<p><a href="/admin/books/{book_id}">&larr; رجوع</a></p>'
+            f'{back}<h1>{escape(row.title)}</h1><div class="card"><p>لا توجد صفحات في هذا الملف.</p></div>'
         )
         return _render(row.title, body)
 
     if page is None:
         toc = sorted(content.get("toc", []), key=lambda e: e.get("order", 0))
         page_by_id = {p["id"]: p for p in pages}
-        toc_html = "".join(
-            f'<tr><td>{escape(entry.get("title") or "")}</td>'
-            f'<td>{escape(str(page_by_id[entry["pageId"]]["pageNumber"])) if entry.get("pageId") in page_by_id else ""}</td>'
-            f'<td><a href="?page={page_by_id[entry["pageId"]]["sequence"]}">فتح</a></td></tr>'
-            for entry in toc if entry.get("pageId") in page_by_id
-        ) or "<tr><td colspan=3>لا يوجد فهرس موضوعات لهذا الكتاب</td></tr>"
+        table = _table(
+            ["العنوان", "الصفحة"],
+            [[f'<a href="?page={page_by_id[entry["pageId"]]["sequence"]}">{escape(entry.get("title") or "بلا عنوان")}</a>',
+              escape(str(page_by_id[entry["pageId"]]["pageNumber"]))]
+             for entry in toc if entry.get("pageId") in page_by_id],
+            "لا يوجد فهرس موضوعات لهذا الكتاب.",
+        )
         body = (
-            f"<h1>{escape(row.title)}</h1>"
-            f"<p><small>{escape(content.get('author') or '')}</small></p>"
-            f'<p><a href="?page={pages[0]["sequence"]}">&rarr; ابدأ من الصفحة الأولى</a>'
-            f' ({len(pages)} صفحة)</p>'
-            "<h2>فهرس الموضوعات</h2>"
-            "<table><tr><th>العنوان</th><th>الصفحة</th><th></th></tr>"
-            f"{toc_html}</table>"
-            f'<p><a href="/admin/books/{book_id}">&larr; رجوع للتعديل</a></p>'
+            f'{back}<div class="head"><h1>{escape(row.title)}</h1>'
+            f'<a class="btn" href="?page={pages[0]["sequence"]}">ابدأ من الصفحة الأولى</a></div>'
+            f'<p class="muted">{escape(content.get("author") or "")} — الصفحات: {len(pages)}</p>'
+            f'<div class="card"><h2>فهرس الموضوعات</h2>{table}</div>'
         )
         return _render(row.title, body)
 
@@ -946,17 +940,15 @@ async def book_content(
 
     min_seq, max_seq = pages[0]["sequence"], pages[-1]["sequence"]
     nav = (
-        (f'<a href="?page={page - 1}">&larr; السابقة</a>' if page > min_seq else "")
-        + " &nbsp;|&nbsp; "
-        + f'<a href="/admin/books/{book_id}/content">الفهرس</a>'
-        + " &nbsp;|&nbsp; "
-        + (f'<a href="?page={page + 1}">التالية &rarr;</a>' if page < max_seq else "")
+        '<div class="pager">'
+        + (f'<a class="btn" href="?page={page - 1}">السابقة</a>' if page > min_seq else "<span></span>")
+        + f'<a class="link" href="/admin/books/{book_id}/content">الفهرس</a>'
+        + (f'<a class="btn" href="?page={page + 1}">التالية</a>' if page < max_seq else "<span></span>")
+        + "</div>"
     )
     body = (
-        f"<h1>{escape(row.title)} -- صفحة {escape(str(current['pageNumber']))}</h1>"
-        f"<p>{nav}</p>"
-        f"{''.join(blocks_html)}"
-        f"<p>{nav}</p>"
+        f'{back}<h1>{escape(row.title)}</h1><p class="muted">صفحة {escape(str(current["pageNumber"]))}</p>'
+        f'{nav}<div class="card read">{"".join(blocks_html)}</div>{nav}'
     )
     return _render(row.title, body)
 
@@ -1125,70 +1117,93 @@ async def new_book_form(
     options = await _subject_checkboxes(session, set())
     library_options = await _library_checkboxes(session, set())
     banner = _msg(ok, True) if ok else (_msg(err, False) if err else "")
+    kinds = "".join(
+        f'<label class="kind"><input type="radio" name="kind" value="{value}"><span>{_icon(icon)}'
+        f"<b>{name}</b><small>{hint}</small></span></label>"
+        for value, icon, name, hint in (
+            ("docx", "file", "Word", "من ملف Word مباشرة"),
+            ("json", "file", "JSON", "كتاب جاهز من المحوّل"),
+            ("abx", "file", "ABX", "من ملفات المكتبة"),
+            ("manual", "pen", "بدون ملف", "يُضاف المحتوى لاحقاً"),
+        )
+    )
+    subjects = (
+        f'<div class="f" role="group" aria-label="التصنيف"><span>التصنيف {_OPTIONAL}</span>'
+        f'<div class="chips">{options}</div></div>'
+    )
+    language = (
+        '<label class="f"><span>اللغة</span><select name="language">'
+        '<option value="ar">عربي</option><option value="fa">فارسي</option></select></label>'
+    )
+    upload = '<button class="main" data-busy="جارٍ الرفع…">رفع واستيراد</button>'
     body = f"""
     {banner}
-    <h1>رفع ملف abx.</h1>
-    <p><small>يمر عبر نفس خط المعالجة والتحقق والاستيراد المستخدم للمكتبة كاملة.</small></p>
-    <form method="post" action="/admin/books/new/upload" enctype="multipart/form-data">
-      <div class="row"><label>ملف .abx</label>
-        <input name="file" type="file" accept=".abx" required></div>
-      <div class="row"><label>رقم الكتاب (اختياري -- يُخصص تلقائياً إذا ترك فارغاً)</label>
-        <input name="book_id" type="number"></div>
-      <button type="submit">رفع واستيراد</button>
+    <h1>إضافة كتاب</h1>
+    <fieldset id="kinds"><legend>ما الذي لديك؟</legend><div class="kinds">{kinds}</div></fieldset>
+
+    <form class="card" data-kind="docx" method="post" action="/admin/books/new/docx" enctype="multipart/form-data">
+      <h2>كتاب من ملف Word</h2>
+      {_file(".docx", "عناوين Word (Heading) تصبح فهرس الكتاب، وفواصل الصفحات (Ctrl+Enter) تصبح أرقام الصفحات")}
+      <p class="muted small">بلا فاصل صفحة يدوي يبقى النص على رقم الصفحة السابق.</p>
+      <div class="two">
+        <label class="f"><span>العنوان</span><input name="title" required></label>
+        <label class="f"><span>المؤلف {_OPTIONAL}</span><input name="author"></label>
+        <label class="f"><span>سنة الوفاة {_OPTIONAL}</span><input name="death"></label>
+        {language}
+      </div>
+      {subjects}
+      {_BOOK_ID_FIELD}
+      {upload}
     </form>
 
-    <h1>رفع ملف JSON (v2)</h1>
-    <p><small>ملف كتاب جاهز بصيغة v2 (ناتج المحوّل أو محرر JSON). يمر عبر نفس التحقق والاستيراد.
-    <b>الكتاب متعدد المجلدات:</b> كل مجلد ملف JSON مستقل، بالعنوان والمؤلف نفسيهما تماماً ورقم مجلد مختلف --
-    ارفع المجلد الأول من هنا، ثم أضف بقية المجلدات من زر «إضافة مجلد جديد» في صفحة العمل
-    (يضمن تطابق العنوان والمؤلف). رقم الكتاب الموجود في الملف يُتجاهل ويُخصص رقم جديد.</small></p>
-    <form method="post" action="/admin/books/new/json" enctype="multipart/form-data">
-      <div class="row"><label>ملف .json</label>
-        <input name="file" type="file" accept=".json,application/json" required></div>
-      <div class="row"><label>رقم المجلد (اختياري -- للكتب متعددة المجلدات)</label>
-        <input name="volume" type="number" min="1"></div>
-      <div class="row"><label>رقم الكتاب (اختياري -- يُخصص تلقائياً إذا ترك فارغاً)</label>
-        <input name="book_id" type="number"></div>
-      <div class="row"><label>التصنيف (اختياري)</label>
-        <div class="checkbox-group">{options}</div></div>
-      <div class="row"><label>المكتبات (اختياري)</label>
-        <div class="checkbox-group">{library_options}</div></div>
-      <button type="submit">رفع واستيراد</button>
+    <form class="card" data-kind="json" method="post" action="/admin/books/new/json" enctype="multipart/form-data">
+      <h2>كتاب من ملف JSON (v2)</h2>
+      {_file(".json,application/json", "ناتج المحوّل أو محرر JSON")}
+      <p class="muted small"><b>كتاب متعدد المجلدات؟</b> ارفع المجلد الأول من هنا، ثم أضف البقية من
+      «إضافة مجلد جديد» في صفحة العمل، فيتطابق العنوان والمؤلف. رقم الكتاب المكتوب في الملف لا يُستعمل.</p>
+      <label class="f"><span>رقم المجلد {_OPTIONAL}</span><input name="volume" type="number" min="1"></label>
+      {subjects}
+      <div class="f" role="group" aria-label="المكتبات"><span>المكتبات {_OPTIONAL}</span>
+        <div class="chips">{library_options}</div></div>
+      {_BOOK_ID_FIELD}
+      {upload}
     </form>
 
-    <h1>رفع ملف Word (.docx)</h1>
-    <p><small>يحوَّل إلى نفس البنية المستخدمة في المكتبة: عناوين Word (Heading) تصبح عناوين أقسام،
-    وفواصل الصفحات اليدوية في Word (Ctrl+Enter) تصبح أرقام صفحات. بلا فاصل صفحة يدوي، يبقى النص
-    على نفس رقم الصفحة السابق -- لا يوجد أساس آخر لتخمين حدود الصفحة.</small></p>
-    <form method="post" action="/admin/books/new/docx" enctype="multipart/form-data">
-      <div class="row"><label>ملف .docx</label>
-        <input name="file" type="file" accept=".docx" required></div>
-      <div class="row"><label>العنوان</label><input name="title" required></div>
-      <div class="row"><label>المؤلف</label><input name="author"></div>
-      <div class="row"><label>سنة الوفاة (اختياري)</label><input name="death"></div>
-      <div class="row"><label>التصنيف (يمكن اختيار أكثر من واحد)</label>
-        <div class="checkbox-group">{options}</div></div>
-      <div class="row"><label>اللغة</label>
-        <select name="language"><option value="ar">عربي</option><option value="fa">فارسي</option></select></div>
-      <div class="row"><label>رقم الكتاب (اختياري)</label>
-        <input name="book_id" type="number"></div>
-      <button type="submit">رفع واستيراد</button>
+    <form class="card" data-kind="abx" method="post" action="/admin/books/new/upload" enctype="multipart/form-data">
+      <h2>كتاب من ملف ABX</h2>
+      {_file(".abx", "يمر بنفس المعالجة والتحقق المستخدمين للمكتبة كاملة")}
+      {_BOOK_ID_FIELD}
+      {upload}
     </form>
 
-    <h1>إضافة سجل يدوي (بدون محتوى)</h1>
-    <p><small>يُنشئ سجلاً في الفهرس فقط -- بلا صفحات قابلة للبحث أو التنزيل حتى تتم إضافة محتوى لاحقاً.
-    يبقى غير منشور تلقائياً.</small></p>
-    <form method="post" action="/admin/books/new/manual">
-      <div class="row"><label>العنوان</label><input name="title" required></div>
-      <div class="row"><label>المؤلف</label><input name="author"></div>
-      <div class="row"><label>التصنيف (يمكن اختيار أكثر من واحد)</label>
-        <div class="checkbox-group">{options}</div></div>
-      <div class="row"><label>اللغة</label>
-        <select name="language"><option value="ar">عربي</option><option value="fa">فارسي</option></select></div>
-      <button type="submit">إنشاء</button>
+    <form class="card" data-kind="manual" method="post" action="/admin/books/new/manual">
+      <h2>سجل بدون ملف</h2>
+      <p class="muted small">يُنشئ سجلاً في الفهرس فقط، بلا صفحات للقراءة أو البحث، ويبقى غير منشور.</p>
+      <div class="two">
+        <label class="f"><span>العنوان</span><input name="title" required></label>
+        <label class="f"><span>المؤلف {_OPTIONAL}</span><input name="author"></label>
+        {language}
+      </div>
+      {subjects}
+      <button class="main">إنشاء</button>
     </form>
+    <script>
+    // One form at a time: the kind chosen last stays chosen after an upload.
+    const kinds = [...document.querySelectorAll('[name=kind]')];
+    const show = kind => {{
+      kinds.forEach(k => k.checked = k.value === kind);
+      document.querySelectorAll('[data-kind]').forEach(f => f.hidden = f.dataset.kind !== kind);
+    }};
+    let last = null;
+    try {{ last = sessionStorage.getItem('new-book'); }} catch {{}}
+    show(kinds.some(k => k.value === last) ? last : 'docx');
+    kinds.forEach(k => k.addEventListener('change', () => {{
+      show(k.value);
+      try {{ sessionStorage.setItem('new-book', k.value); }} catch {{}}
+    }}));
+    </script>
     """
-    return _render("إضافة كتاب", body)
+    return _render("إضافة كتاب", body, "new")
 
 
 @router.post("/books/new/upload")
@@ -1458,6 +1473,11 @@ _DRAFT_STATUS = {
     "editing": "قيد التحرير", "returned": "أُعيد للتعديل", "failed": "فشل التحويل",
     "submitted": "بانتظار المراجعة", "published": "منشور",
 }
+_DRAFT_COLOR = {"returned": "warn", "failed": "bad", "submitted": "warn", "published": "good"}
+
+
+def _draft_tag(status: str) -> str:
+    return f'<span class="tag {_DRAFT_COLOR.get(status, "")}">{_DRAFT_STATUS.get(status, status)}</span>'
 
 
 @router.get("/drafts", response_class=HTMLResponse)
@@ -1468,34 +1488,36 @@ async def drafts_list(
     settings = get_settings()
     rows = drafts.list_all(_drafts_root())
     waiting = [r for r in rows if r["status"] == "submitted"]
-    others = [r for r in rows if r["status"] != "submitted"] if all else []
+    others = [r for r in rows if r["status"] != "submitted"]
     banner = _msg(ok, True) if ok else (_msg(err, False) if err else "")
 
-    def row_html(r: dict) -> str:
+    def row(r: dict) -> list:
         report = r.get("report") or {}
         link = f"{settings.workbench_url}/#/d/{r['id']}"
-        published = (f' — <a href="/admin/books/{r["publishedBookId"]}">كتاب #{r["publishedBookId"]}</a>'
+        published = (f' <a href="/admin/books/{r["publishedBookId"]}">كتاب #{r["publishedBookId"]}</a>'
                      if r.get("publishedBookId") else "")
-        return f"""<tr>
-          <td><a href="/admin/drafts/{escape(r['id'])}">{escape(r.get('title') or r['sourceName'])}</a>
-            <br><small>{escape(r['sourceName'])}</small></td>
-          <td>{escape(r.get('author') or '—')}</td>
-          <td>{report.get('pages', '—')}</td>
-          <td>{_DRAFT_STATUS.get(r['status'], r['status'])}{published}</td>
-          <td>{escape(r.get('submittedBy') or r.get('updatedBy') or '')}<br>
-            <small>{escape((r.get('submittedAt') or r.get('updatedAt') or '')[:16].replace('T', ' '))}</small></td>
-          <td><a href="{escape(link)}" target="_blank">فتح في المحوّل</a></td>
-        </tr>"""
+        return [
+            f'<a href="/admin/drafts/{escape(r["id"])}">{escape(r.get("title") or r["sourceName"])}</a>'
+            f'<small>{escape(r["sourceName"])}</small>',
+            escape(r.get("author") or "—"),
+            report.get("pages", "—"),
+            _draft_tag(r["status"]) + published,
+            f'{escape(r.get("submittedBy") or r.get("updatedBy") or "")} '
+            f'<small>{escape((r.get("submittedAt") or r.get("updatedAt") or "")[:16].replace("T", " "))}</small>',
+            f'<a class="btn" href="{escape(link)}" target="_blank">فتح في المحوّل</a>',
+        ]
 
-    table_head = "<tr><th>العنوان</th><th>المؤلف</th><th>الصفحات</th><th>الحالة</th><th>بواسطة</th><th></th></tr>"
-    body = f"""{banner}<h1>مراجعة الكتب المحوّلة</h1>
-    <p><small>كتب Word حُوّلت ودُققت في <a href="{escape(settings.workbench_url)}" target="_blank">المحوّل</a>
-    وأُرسلت للمراجعة. افتح الكتاب للمراجعة ثم انشره في المكتبة، أو أعده للموظف مع ملاحظة.</small></p>
-    <h2>بانتظار المراجعة ({len(waiting)})</h2>
-    <table>{table_head}{''.join(row_html(r) for r in waiting) or '<tr><td colspan="6">لا توجد كتب بانتظار المراجعة.</td></tr>'}</table>
-    <p><a href="/admin/drafts?all={'false' if all else 'true'}">{'إخفاء' if all else 'إظهار'} بقية الكتب (قيد التحرير والمنشورة)</a></p>
-    {f"<table>{table_head}{''.join(row_html(r) for r in others)}</table>" if all else ""}"""
-    return _render("مراجعة الكتب المحوّلة", body)
+    heads = ["العنوان", "المؤلف", "الصفحات", "الحالة", "بواسطة", ""]
+    table = (_table(heads, [row(r) for r in others], "لا توجد كتب أخرى.") if all
+             else _table(heads, [row(r) for r in waiting], "لا توجد كتب بانتظار المراجعة."))
+    here = ' aria-current="true"'
+    body = f"""<h1>مراجعة الكتب المحوّلة</h1>{banner}
+    <p class="muted">كتب حُوّلت ودُققت في <a href="{escape(settings.workbench_url)}" target="_blank">المحوّل</a>.
+    افتح الكتاب وراجعه، ثم انشره أو أعده مع ملاحظة.</p>
+    <div class="seg"><a href="/admin/drafts"{'' if all else here}>بانتظار المراجعة ({len(waiting)})</a>
+      <a href="/admin/drafts?all=true"{here if all else ''}>بقية الكتب ({len(others)})</a></div>
+    <div class="card">{table}</div>"""
+    return _render("مراجعة الكتب المحوّلة", body, "drafts")
 
 
 @router.get("/drafts/{draft_id}", response_class=HTMLResponse)
@@ -1534,7 +1556,7 @@ async def draft_detail(
             FROM books b JOIN works w ON w.id = b.work_id LEFT JOIN authors a ON a.id = w.author_id
             WHERE b.id = :id"""), {"id": int(replace_id)})).first()
         if old is None:
-            replace_html = f"<p>لا يوجد كتاب برقم {escape(replace_id)}.</p>"
+            replace_html = f"<p class=\"msg err\">لا يوجد كتاب برقم {escape(replace_id)}.</p>"
         else:
             new_volume = md.get("volume") or "—"
             def cell(a, b):
@@ -1542,58 +1564,63 @@ async def draft_detail(
             differs = (normalize(book.get("title") or "") != normalize(old.title)
                        or normalize(book.get("author") or "") != normalize(old.author or "")
                        or str(new_volume) != str(old.volume or "—"))
-            replace_html = f"""<table><tr><th></th><th>المنشور #{old.id}</th><th>هذه النسخة</th><th></th></tr>
+            replace_html = f"""<div class="card"><table><tr><th></th><th>المنشور #{old.id}</th><th>هذه النسخة</th><th></th></tr>
               <tr><th>العنوان</th>{cell(old.title, book.get('title') or '')}</tr>
               <tr><th>المؤلف</th>{cell(old.author or '—', book.get('author') or '—')}</tr>
               <tr><th>المجلد</th>{cell(old.volume or '—', new_volume)}</tr>
               <tr><th>الصفحات</th>{cell(old.page_count, report.get('pages', '—'))}</tr></table>
-            <p><small>تُحفظ نسخة الكتاب الحالي قبل الاستبدال ويمكن التراجع عنه. يبقى رقم الكتاب والعمل
-            والتصنيف كما هي.</small></p>
+            <p class="muted small">تُحفظ نسخة الكتاب الحالي قبل الاستبدال ويمكن التراجع عنه. يبقى رقم الكتاب والعمل
+            والتصنيف كما هي.</p>
             <form method="post" action="/admin/drafts/{escape(draft_id)}/publish">
               <input type="hidden" name="replace_book_id" value="{old.id}">
-              {'<div class="row"><label><input type="checkbox" name="confirm" value="1"> أؤكد الاستبدال رغم الاختلاف المشار إليه (يبقى عنوان الكتاب ومؤلفه ومجلده المنشورة)</label></div>' if differs else ''}
-              <button type="submit">استبدال الكتاب #{old.id}</button></form>"""
+              {'<label class="sw"><span><b>أؤكد الاستبدال رغم الاختلاف المشار إليه</b><small>يبقى عنوان الكتاب ومؤلفه ومجلده المنشورة</small></span><input type="checkbox" role="switch" name="confirm" value="1"></label>' if differs else ''}
+              <button class="main" data-busy="جارٍ الاستبدال…">استبدال الكتاب #{old.id}</button></form></div>"""
     actions = ""
     if meta["status"] == "submitted":
         actions = f"""
-        <h2>نشر في المكتبة</h2>
-        <form method="post" action="/admin/drafts/{escape(draft_id)}/publish">
-          <div class="row"><label>رقم المجلد (اختياري -- للكتب متعددة المجلدات)</label>
-            <input name="volume" type="number" min="1" value="{escape(str(md.get('volume', '')))}"></div>
-          <div class="row"><label>إضافته كمجلد إلى عمل موجود (رقم العمل، اختياري)</label>
-            <input name="work_id" type="number"></div>
-          <div class="row"><label>التصنيف</label><div class="checkbox-group">{options}</div></div>
-          <div class="row"><label>المكتبات (اختياري)</label><div class="checkbox-group">{library_options}</div></div>
-          <button type="submit">نشر الكتاب</button>
+        <form class="card" method="post" action="/admin/drafts/{escape(draft_id)}/publish">
+          <h2>نشر في المكتبة</h2>
+          <div class="two">
+            <label class="f"><span>رقم المجلد {_OPTIONAL}</span>
+              <input name="volume" type="number" min="1" value="{escape(str(md.get('volume', '')))}">
+              <small>للكتب متعددة المجلدات.</small></label>
+            <label class="f"><span>رقم العمل {_OPTIONAL}</span><input name="work_id" type="number">
+              <small>لإضافته كمجلد إلى عمل موجود.</small></label>
+          </div>
+          <div class="f" role="group" aria-label="التصنيف"><span>التصنيف</span><div class="chips">{options}</div></div>
+          <div class="f" role="group" aria-label="المكتبات"><span>المكتبات {_OPTIONAL}</span>
+            <div class="chips">{library_options}</div></div>
+          <button class="main" data-busy="جارٍ النشر…">نشر الكتاب</button>
         </form>
-        <h2>استبدال كتاب منشور بهذه النسخة المصححة</h2>
-        <form method="get" action="/admin/drafts/{escape(draft_id)}">
-          <div class="row"><label>رقم الكتاب المنشور الذي يُستبدل</label>
-            <input name="replace" type="number" min="1" value="{escape(replace_id)}" required></div>
-          <button type="submit" style="background:#555">مقارنة</button>
+        <form class="card" method="get" action="/admin/drafts/{escape(draft_id)}#replace" id="replace">
+          <h2>استبدال كتاب منشور بهذه النسخة المصححة</h2>
+          <label class="f"><span>رقم الكتاب المنشور الذي يُستبدل</span>
+            <input name="replace" type="number" min="1" value="{escape(replace_id)}" required></label>
+          <div><button type="submit">مقارنة</button></div>
         </form>
         {replace_html}
-        <h2>إعادة للموظف</h2>
-        <form method="post" action="/admin/drafts/{escape(draft_id)}/return">
-          <div class="row"><label>ما الذي يجب تصحيحه؟</label><textarea name="note" rows="3" required></textarea></div>
-          <button type="submit" style="background:#8a6d3b">إعادة للتعديل</button>
+        <form class="card" method="post" action="/admin/drafts/{escape(draft_id)}/return">
+          <h2>إعادة للموظف</h2>
+          <label class="f"><span>ما الذي يجب تصحيحه؟</span><textarea name="note" rows="3" required></textarea></label>
+          <div><button type="submit">إعادة للتعديل</button></div>
         </form>"""
     elif meta["status"] == "published":
-        actions = f'<p>نُشر ككتاب <a href="/admin/books/{meta["publishedBookId"]}">#{meta["publishedBookId"]}</a>.</p>'
+        actions = f'<p class="msg ok">نُشر ككتاب <a href="/admin/books/{meta["publishedBookId"]}">#{meta["publishedBookId"]}</a>.</p>'
         if meta.get("replacedBackup"):
-            actions += f"""<p>استبدل نسخة سابقة ({meta.get('replacedOldPages', '—')} صفحة ← {meta.get('replacedNewPages', '—')}).
+            actions += f"""<div class="card"><p>استبدل نسخة سابقة ({meta.get('replacedOldPages', '—')} صفحة ← {meta.get('replacedNewPages', '—')}).
             النسخة السابقة محفوظة.</p>
             <form method="post" action="/admin/drafts/{escape(draft_id)}/undo-replace"
                   onsubmit="return confirm('إعادة النسخة السابقة؟ تُستبدل الصفحات الحالية بها.')">
-              <button type="submit" style="background:#8a6d3b">تراجع: إعادة النسخة السابقة</button></form>"""
+              <div><button type="submit">تراجع: إعادة النسخة السابقة</button></div></form></div>"""
 
-
-    body = f"""{banner}
-    <p><a href="/admin/drafts">&rarr; قائمة المراجعة</a></p>
-    <h1>{escape(book.get('title') or meta.get('title') or '')}</h1>
-    <table>
+    body = f"""<a class="link" href="/admin/drafts">قائمة المراجعة</a>
+    <div class="head"><h1>{escape(book.get('title') or meta.get('title') or '')}</h1>{_draft_tag(meta['status'])}</div>
+    {banner}
+    <div class="head">
+      <a class="btn" href="{escape(settings.workbench_url)}/#/d/{escape(draft_id)}" target="_blank">مقارنة الصفحات بالأصل (المحوّل)</a>
+      <a class="link" href="/admin/drafts/{escape(draft_id)}/book.json">تنزيل JSON</a></div>
+    <div class="card"><h2>بيانات الكتاب</h2><table class="facts">
       <tr><th>المؤلف</th><td>{escape(book.get('author') or '—')}</td></tr>
-      <tr><th>الحالة</th><td>{_DRAFT_STATUS.get(meta['status'], meta['status'])}</td></tr>
       <tr><th>الملف الأصلي</th><td>{escape(meta['sourceName'])}</td></tr>
       <tr><th>الصفحات</th><td>{report.get('pages', '—')} ({report.get('frontPages', 0)} مقدمة) —
         الأرقام المطبوعة {escape(str(report.get('printedFirst', '')))} … {escape(str(report.get('printedLast', '')))}</td></tr>
@@ -1601,13 +1628,11 @@ async def draft_detail(
       <tr><th>أرسله</th><td>{escape(meta.get('submittedBy') or '—')} {escape((meta.get('submittedAt') or '')[:16].replace('T', ' '))}</td></tr>
       <tr><th>ملاحظة الموظف</th><td>{escape(meta.get('submitNote') or '—')}</td></tr>
       {meta_rows}
-    </table>
-    <p><a href="{escape(settings.workbench_url)}/#/d/{escape(draft_id)}" target="_blank">فتح في المحوّل (مقارنة الصفحات بالأصل)</a>
-      &nbsp;|&nbsp; <a href="/admin/drafts/{escape(draft_id)}/book.json">تنزيل JSON</a></p>
-    <h2>التحقق</h2><ul>{issues_html}</ul>
-    <h2>الفهرس</h2><ol>{toc_html or '<li>لا توجد عناوين</li>'}</ol>
+    </table></div>
+    <div class="card"><h2>التحقق</h2><ul class="plain">{issues_html}</ul></div>
+    <div class="card"><h2>الفهرس</h2><ol class="plain">{toc_html or '<li>لا توجد عناوين</li>'}</ol></div>
     {actions}"""
-    return _render("مراجعة كتاب", body)
+    return _render("مراجعة كتاب", body, "drafts")
 
 
 @router.get("/drafts/{draft_id}/book.json")

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Form
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.admin import _msg, _render, _require_admin
+from app.api.admin import _OPTIONAL, _msg, _render, _require_admin, _table
 from app.api.errors import ApiError
 from app.db import get_session
 from app.services import plans
@@ -24,29 +24,35 @@ SOURCES = {"manual": "يدوي", "apple": "Apple", "google": "Google"}
 async def _page(session: AsyncSession, message: str = "") -> HTMLResponse:
     rows = await plans.holders(session)
     take_back = (
-        '<form method="post" action="/admin/plans/{id}/take-back" style="background:none; '
-        "border:none; padding:0; margin:0\" onsubmit=\"return confirm('إلغاء الاشتراك اليدوي؟')\">"
-        "<button>إلغاء</button></form>"
+        '<form method="post" action="/admin/plans/{id}/take-back" '
+        "onsubmit=\"return confirm('إلغاء الاشتراك اليدوي؟')\"><button>إلغاء</button></form>"
     )
-    table = "".join(
-        f"<tr><td>{escape(r.email)}</td><td>{r.ends_at:%Y-%m-%d}</td>"
-        f"<td>{escape('، '.join(SOURCES[s] for s in r.sources))}</td>"
-        f"<td>{escape(r.note or '')}</td>"
-        f"<td>{take_back.format(id=r.user_id) if 'manual' in r.sources else ''}</td></tr>"
-        for r in rows
+    table = _table(
+        ["الحساب", "ينتهي في", "المصدر", "ملاحظة", ""],
+        [
+            [
+                f'<span dir="ltr">{escape(r.email)}</span>',
+                f"{r.ends_at:%Y-%m-%d}",
+                escape("، ".join(SOURCES[s] for s in r.sources)),
+                escape(r.note or ""),
+                take_back.format(id=r.user_id) if "manual" in r.sources else "",
+            ]
+            for r in rows
+        ],
+        "لا يوجد مشتركون بعد.",
     )
     return _render(
         "الاشتراكات",
         f"<h1>مشتركو بلس ({len(rows)})</h1>{message}"
-        '<form method="post" action="/admin/plans">'
-        '<div class="row"><label>البريد الإلكتروني للحساب</label>'
-        '<input name="email" type="email" required dir="ltr"></div>'
-        '<div class="row"><label>عدد الأيام</label>'
-        '<input name="days" type="number" min="1" max="366" value="30" required></div>'
-        '<div class="row"><label>ملاحظة</label><input name="note" maxlength="200"></div>'
-        "<button>منح بلس</button></form>"
-        "<table><tr><th>الحساب</th><th>ينتهي في</th><th>المصدر</th><th>ملاحظة</th><th></th></tr>"
-        f"{table}</table>",
+        '<form class="card" method="post" action="/admin/plans"><h2>منح بلس لحساب</h2>'
+        '<label class="f"><span>البريد الإلكتروني للحساب</span>'
+        '<input name="email" type="email" required dir="ltr"></label>'
+        '<div class="two"><label class="f"><span>عدد الأيام</span>'
+        '<input name="days" type="number" min="1" max="366" value="30" required></label>'
+        f'<label class="f"><span>ملاحظة {_OPTIONAL}</span><input name="note" maxlength="200"></label></div>'
+        '<button class="main">منح بلس</button></form>'
+        f'<div class="card"><h2>المشتركون</h2>{table}</div>',
+        "plans",
     )
 
 
