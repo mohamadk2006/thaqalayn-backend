@@ -127,7 +127,8 @@ First decide the "type" of the message:
   so that the conversation itself is enough to answer: shorten, translate, simplify or rewrite the
   answer ("اختصر", "ترجمه"), explain a word or sentence of it, where it is from ("أعطني المصدر"),
   why or by what order you said it ("وفق ماذا رتبتها"), choose among the things you listed
-  ("أيهم أفضل", "انصحني بواحد", "الثاني عن ماذا؟"), or "you are wrong". NOT when it needs
+  ("أيهم أفضل", "انصحني بواحد", "الثاني عن ماذا؟"), or say that it is wrong ("أنت
+  غلطان، هذا الحديث عن الإمام الصادق"). NOT when it needs
   anything new: another scholar's view, another ruling, more evidence, a new person or topic, or
   more detail than the answer held are "content".
 - "help": about this assistant, the app or the website: how to use it, its limits, a problem with
@@ -139,8 +140,8 @@ First decide the "type" of the message:
 When unsure between the others, choose "content".
 
 In a conversation, a short message that wants MORE or OTHER than what you gave ("المزيد", "غيرها",
-"أكمل", "بس هذه؟", "هل يوجد غير هذه الكتب؟"), or complains that you found nothing ("لم تجد شيئاً!"),
-is the type of the question it goes on with ("book" when books were listed, else "content"), with
+"أكمل", "بس هذه؟", "هل يوجد غير هذه الكتب؟"), or complains that you found nothing or did not give what was asked ("لم تجد شيئاً!", "لم تعطني ما
+طلبت", "ليس هذا ما أريد"), even when it asks why, is the type of the question it goes on with ("book" when books were listed, else "content"), with
 "more": true. Write the searches for that question's topic again, in clearly different words.
 Otherwise "more" is false.
 
@@ -354,13 +355,16 @@ def _where(p: dict) -> str:
 
 
 HISTORY_CHARS = 1200  # of each earlier message shown to a model
+MORE_CHARS = 5000  # ... when more is asked for: what it does not see, it says again
 LAST_CHARS = 2500  # ... of the last one, for the rewrite step: «الثاني» may be far down a list
 
 
-def format_history(history: list[tuple[str, str]], last: int = HISTORY_CHARS) -> str:
+def format_history(
+    history: list[tuple[str, str]], last: int = HISTORY_CHARS, each: int = HISTORY_CHARS
+) -> str:
     """The earlier turns of the chat, as text for a model."""
     who = {"user": "المستخدم", "assistant": "المساعد"}
-    sizes = [HISTORY_CHARS] * (len(history) - 1) + [last]
+    sizes = [each] * (len(history) - 1) + [last]
     turns = zip(history, sizes, strict=True) if history else ()
     return "\n".join(f"{who.get(role, role)}: {text[:size]}" for (role, text), size in turns)
 
@@ -381,6 +385,12 @@ REMINDER = (
 )
 
 
+# What the books prompt asks and the first model forgot most: it sees titles, not the books.
+BOOKS_REMINDER = (
+    "(تذكير: لا تصف كتاباً بأنه سهل أو ميسّر أو واضح أو مختصر أو مشهور: قل موضوعه فقط.)"
+)
+
+
 def build_books(question: str, books: list[dict], history=None, note: str = "") -> str:
     """The user turn for a book request: the earlier turns, the books found, the request."""
     lines = [
@@ -389,7 +399,7 @@ def build_books(question: str, books: list[dict], history=None, note: str = "") 
     ]
     earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
     note = f"{note}\n\n" if note else ""
-    return f"{earlier}{note}الكتب:\n" + "\n".join(lines) + f"\n\nالطلب: {question}"
+    return f"{earlier}{note}الكتب:\n" + "\n".join(lines) + f"\n\nالطلب: {question}\n\n{BOOKS_REMINDER}"
 
 
 def build_contents(question: str, passages: list[dict], history=None, note: str = "") -> str:
@@ -399,9 +409,12 @@ def build_contents(question: str, passages: list[dict], history=None, note: str 
         f"[{n}] ({_where(p)})\n{p.get('full') or p.get('text', '')}"
         for n, p in enumerate(passages, 1)
     ]
-    earlier = f"المحادثة السابقة:\n{format_history(history)}\n\n" if history else ""
+    more = chat_followup.MORE_START in note
+    seen = MORE_CHARS if more else HISTORY_CHARS
+    earlier = f"المحادثة السابقة:\n{format_history(history, seen, seen)}\n\n" if history else ""
     note = f"{note}\n\n" if note else ""
-    return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}\n\n{REMINDER}"
+    reminder = chat_followup.MORE_REMINDER if more else REMINDER
+    return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}\n\n{reminder}"
 
 
 def read_answer(response: dict) -> tuple[str | None, str | None]:
@@ -539,6 +552,9 @@ def _rewrite(
     named = {"authors": _strings(out.get("authors"), 2), "books": _strings(out.get("books"), 2)}
     kind, reply = out.get("type"), out.get("reply")
     info["type"] = kind if kind in MESSAGE_TYPES else "content"
+    if history and info["type"] == "book" and chat_followup.asks_which(question):
+        info["type"], out["more"] = "talk", False  # among those listed, not a new list
+        queries, keywords = [], []
     if info["type"] == "talk" and (not history or queries or keywords):
         info["type"] = "content"  # nothing to talk about, or it found what to search
     if history and out.get("more") is True and info["type"] in ("content", "book"):

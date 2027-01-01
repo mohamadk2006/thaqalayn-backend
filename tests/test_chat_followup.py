@@ -69,7 +69,8 @@ async def test_a_message_about_the_answer_is_answered_from_it_without_a_search(c
     system, text = sent[1]
     assert system == chat_followup.TALK_PROMPT
     assert "الصبر رأس الإيمان [2]، وهو صبران [1][3]." in text
-    assert text.endswith("رسالة المستخدم الآن: اختصر")
+    assert text.endswith(f"رسالة المستخدم الآن: اختصر\n\n{chat_followup.TALK_REMINDER}")
+    assert "المرفق" not in system  # the model repeats the words it is told with
     # only the sources the answer named are read again
     assert [p["sequence"] for p in result.sources] == [1, 2, 3]
     assert "[2] (كتاب 10، ص2)" in text
@@ -106,6 +107,16 @@ async def test_more_leaves_out_what_was_shown_and_searches_the_topic_only(chat):
     assert searched[0] == ["منزلة الصابرين"]  # not «غيرها»
     assert [p["sequence"] for p in result.sources] == [7, 8]
     assert chat_followup.more_note(["منزلة الصابرين"]) in sent[1][1]
+    assert sent[1][1].endswith(chat_followup.MORE_REMINDER)
+
+
+async def test_what_was_said_is_seen_whole_when_more_is_asked_for(chat):
+    run, sent, _ = chat
+    history = [("user", "س"), ("assistant", "ا" * 3000), ("user", "اختصر"), ("assistant", "ب")]
+    await run("المزيد", history=history, type="content", more=True, queries=["الصبر"])
+    await run("وعند الصادق؟", history=history, type="content", queries=["الصبر"])
+    assert "ا" * 3000 in sent[1][1] and "ا" * 1300 not in sent[3][1]
+    assert sent[3][1].endswith(chat_service.REMINDER)
 
 
 async def test_more_with_nothing_new_still_answers(chat):
@@ -182,3 +193,23 @@ def test_a_rewrite_that_is_not_json_is_asked_of_the_next_model(monkeypatch):
     )
     queries, _, _, info = chat_service._rewrite(settings, "المزيد", EARLIER)
     assert queries == ["الصبر"] and info["more"] and info["model"] == "b"
+
+
+@pytest.mark.parametrize(
+    "message, which",
+    [
+        ("ايهم افضل للمبتدئ", True),
+        ("أيهم أفضل؟", True),
+        ("انصحني بواحد", True),
+        ("أفضل واحد بينهم", True),
+        ("أفضل كتاب في الأخلاق", False),
+        ("أفضل الأعمال", False),
+        ("غيرها", False),
+        ("أريد كتباً في الفقه", False),
+    ],
+)
+def test_choosing_among_the_listed_books_is_not_a_new_request(monkeypatch, message, which):
+    assert chat_followup.asks_which(message) is which
+    monkeypatch.setattr(chat_service, "_post", lambda *a: typed(type="book", queries=["كتب"]))
+    _, _, _, info = chat_service._rewrite(Settings(gemini_api_key="g"), message, EARLIER)
+    assert info["type"] == ("talk" if which else "book")
