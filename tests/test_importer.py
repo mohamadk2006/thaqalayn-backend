@@ -153,6 +153,27 @@ async def test_malformed_source_is_logged_not_raised(tmp_path: Path, cleanup):
     assert status == "failed"
 
 
+async def test_ready_json_with_text_on_a_blank_page_is_refused(tmp_path: Path, cleanup):
+    """A JSON converted elsewhere goes through the validator too (reimport_from_json.py and
+    the admin panel both end in _import_content)."""
+    source = tmp_path / f"{TEST_ID}.abx"
+    source.write_text(ABX, encoding="utf-8")
+    content = import_books.conv.convert(source, TEST_ID)
+    content["pages"][1]["isBlank"] = True
+    async with get_sessionmaker()() as s:
+        result = await import_books._import_content(
+            s, content, TEST_ID, f"{TEST_ID}.json", "test-run", tmp_path / "books", False
+        )
+        message = await s.scalar(
+            text("SELECT message FROM import_log WHERE book_id=:i ORDER BY id DESC LIMIT 1"),
+            {"i": int(TEST_ID)},
+        )
+        books = await s.scalar(text("SELECT count(*) FROM books WHERE id=:i"), {"i": int(TEST_ID)})
+    assert result == "failed" and books == 0
+    assert "blank_page_with_text" in message
+    assert not (tmp_path / "books" / f"{TEST_ID}.json").exists()
+
+
 async def test_metadata_language_overrides_title_heuristic(tmp_path: Path, cleanup):
     """A book backfilled with the corrected `metadata.language` (see
     backfill_subjects_language.py) must have that value win over the old title-substring

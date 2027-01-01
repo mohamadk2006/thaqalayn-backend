@@ -435,6 +435,12 @@ def parse_body(lines: list[str], start: int) -> tuple[list[dict], list[dict]]:
         if leftover:
             queue.appendleft(leftover)
 
+    # Some sources put the blank-page tag on pages that do have text (586 books, 81,039
+    # pages): the apps then left those pages out. The text decides, wherever the tag stood.
+    for page in pages:
+        if any(b["text"].strip() for b in page["blocks"]):
+            page["isBlank"] = False
+
     split = _classify_split(labels)
     front_matter_index = 0
     for i, page in enumerate(pages):

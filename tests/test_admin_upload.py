@@ -129,6 +129,11 @@ async def test_invalid_files_are_rejected_without_importing(admin):
     invalid = redirect_target(await upload(admin, json.dumps(broken, ensure_ascii=False).encode()))
     assert "الملف غير صالح" in invalid
 
+    hidden = json.loads(book_json())
+    hidden["pages"][0]["isBlank"] = True  # marked blank although it has text
+    refused = redirect_target(await upload(admin, json.dumps(hidden, ensure_ascii=False).encode()))
+    assert "الملف غير صالح" in refused and "blank_page_with_text" in refused
+
     async with get_sessionmaker()() as session:
         count = await session.scalar(
             text("SELECT count(*) FROM books WHERE title_norm = 'كتاب اختبار الرفع المتعدد'")

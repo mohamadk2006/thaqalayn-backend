@@ -142,6 +142,36 @@ class TestConversion:
         assert "لغة النص" not in joined
         assert "English" in joined
 
+    @pytest.mark.parametrize("tagged", [
+        "< صفحة فارغة > 6 < / صفحة فارغة >\nنص الصفحة.",
+        "نص الصفحة.\n< صفحة فارغة > 6 < / صفحة فارغة >",
+        "< صفحة فارغة >\n6\n< / صفحة فارغة >\nنص الصفحة.",
+        "< صفحة فارغة > 6 < / صفحة فارغة >\n< هامش > نص الصفحة. < / هامش >",
+        "< صفحة فارغة > 6 < / صفحة فارغة >\n< صفحة > 6 < / صفحة >\nنص الصفحة.",
+    ])
+    def test_blank_tag_on_a_page_with_text_is_ignored(self, tmp_path: Path, tagged: str):
+        path = tmp_path / "992.abx"
+        text = SYNTHETIC.replace("النص الثالث في الصفحة السادسة.", tagged)
+        path.write_text(text, encoding="utf-8")
+        content = conv.convert(path, "992")
+        page = content["pages"][1]
+        assert page["pageNumber"] == "6" and page["isBlank"] is False
+        assert [b["text"] for b in page["blocks"]] == ["نص الصفحة."]
+        assert val.validate(content) == []
+
+    def test_really_blank_page_stays_and_keeps_its_mark(self, tmp_path: Path):
+        text = SYNTHETIC.replace(
+            "النص الثالث في الصفحة السادسة.",
+            "< صفحة فارغة > 6 < / صفحة فارغة >\n< صفحة > 7 < / صفحة >\nنص السابعة.",
+        )
+        path = tmp_path / "991.abx"
+        path.write_text(text, encoding="utf-8")
+        content = conv.convert(path, "991")
+        assert [(p["pageNumber"], p["isBlank"], len(p["blocks"])) for p in content["pages"]] == [
+            ("5", False, 3), ("6", True, 0), ("7", False, 1),
+        ]
+        assert val.validate(content) == []
+
     @needs_source
     def test_real_source_converts_without_error(self):
         content = conv.convert(SAMPLE_ABX, "431")
@@ -199,6 +229,48 @@ class TestValidation:
         )
         codes = {(i.severity, i.code) for i in val.validate(content)}
         assert ("error", "duplicate_block_id") in codes
+
+    def _with_page(self, text: str | None, blank: bool) -> dict:
+        """The valid book and a second page: `text` in its only block, None for no block."""
+        content = self._valid_content()
+        blocks = [] if text is None else [
+            {"id": "p-000002-b-001", "type": "text", "order": 1, "text": text}
+        ]
+        content["pages"].append({
+            "id": "p-000002", "sequence": 2, "pageNumber": "2", "pageType": "main",
+            "isBlank": blank, "blocks": blocks,
+        })
+        return content
+
+    def test_blank_page_with_text_is_an_error(self):
+        issues = val.validate(self._with_page("نص", True))
+        assert [(i.severity, i.code) for i in issues] == [("error", "blank_page_with_text")]
+        assert "1 page(s), at 2" in issues[0].detail
+
+    def test_page_without_blocks_should_be_marked_blank(self):
+        assert val.validate(self._with_page(None, True)) == []
+        issues = val.validate(self._with_page(None, False))
+        assert [(i.severity, i.code) for i in issues] == [("warning", "empty_page_not_blank")]
+
+    @pytest.mark.parametrize("sign", [".", "[", "* * *", "ٍ", "﴿ ﴾", " . . . "])
+    def test_page_with_only_a_sign_is_a_warning(self, sign: str):
+        issues = val.validate(self._with_page(sign, False))
+        assert [(i.severity, i.code) for i in issues] == [("warning", "stray_sign_page")]
+
+    @pytest.mark.parametrize("word", ["﷽", "ﷺ", "٢٢٨", "ص", "\ue001"])
+    def test_page_with_one_word_or_number_is_no_stray_sign(self, word: str):
+        assert val.validate(self._with_page(word, False)) == []
+
+    def test_stray_sign_pages_are_counted(self):
+        content = self._valid_content()
+        for n in range(2, 16):
+            content["pages"].append({
+                "id": f"p-{n:06d}", "sequence": n, "pageNumber": str(n), "pageType": "main",
+                "isBlank": False,
+                "blocks": [{"id": f"p-{n:06d}-b-001", "type": "text", "order": 1, "text": "."}],
+            })
+        (issue,) = val.validate(content)
+        assert "14 page(s), at 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, ..." in issue.detail
 
     def test_missing_author_is_only_a_warning(self):
         content = self._valid_content()

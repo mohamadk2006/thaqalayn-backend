@@ -31,6 +31,21 @@ class Issue:
     detail: str
 
 
+def _is_stray(text: str) -> bool:
+    """Only signs ('.', '[', '* * *', a vowel mark alone), no letter or digit. The
+    one-character words (﷽ and the honorifics, U+FD40-FDFF without the brackets ﴾ ﴿) and a
+    font's own private characters count as text."""
+    return not any(
+        c.isalnum() or "\ufd40" <= c <= "\ufdff" or unicodedata.category(c) == "Co" for c in text
+    )
+
+
+def _places(pages: list[dict]) -> str:
+    """'3 page(s), at 5, 6, 9': positions in the book (sequence), the first ten."""
+    at = [str(p.get("sequence")) for p in pages]
+    return f"{len(at)} page(s), at {', '.join(at[:10])}{', ...' if len(at) > 10 else ''}"
+
+
 def validate(content: dict) -> list[Issue]:
     issues: list[Issue] = []
 
@@ -66,6 +81,9 @@ def validate(content: dict) -> list[Issue]:
     non_nfc = 0
     total_blocks = 0
     main_printed_numbers: list[int] = []
+    blank_with_text: list[dict] = []
+    empty_not_blank: list[dict] = []
+    stray_only: list[dict] = []
 
     for i, page in enumerate(sorted(pages, key=lambda p: p.get("sequence", 0)), start=1):
         if page.get("sequence") != i:
@@ -96,6 +114,14 @@ def validate(content: dict) -> list[Issue]:
         elif page_type == "main" and page_number.isdigit():
             main_printed_numbers.append(int(page_number))
 
+        page_text = "".join(b.get("text") or "" for b in page.get("blocks", [])).strip()
+        if page_text and page.get("isBlank"):
+            blank_with_text.append(page)
+        if not page.get("blocks") and not page.get("isBlank"):
+            empty_not_blank.append(page)
+        if page_text and _is_stray(page_text):
+            stray_only.append(page)
+
         for j, block in enumerate(
             sorted(page.get("blocks", []), key=lambda b: b.get("order", 0)), start=1
         ):
@@ -122,6 +148,15 @@ def validate(content: dict) -> list[Issue]:
                 empty_blocks += 1
             elif unicodedata.normalize("NFC", text) != text:
                 non_nfc += 1
+
+    # ── Blank pages: the apps go by isBlank, so a wrong one hides the page's text ──────
+    if blank_with_text:
+        error("blank_page_with_text", f"marked blank but have text: {_places(blank_with_text)}")
+    if empty_not_blank:
+        warn("empty_page_not_blank", f"no blocks but not marked blank: {_places(empty_not_blank)}")
+    if stray_only:
+        warn("stray_sign_page", f"only a dot or another sign, the source has no text there: "
+                                f"{_places(stray_only)}")
 
     # ── TOC <-> page consistency ────────────────────────────────────────────────
     for k, entry in enumerate(sorted(toc, key=lambda e: e.get("order", 0)), start=1):
