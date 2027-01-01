@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models.chat import ChatPrompt, ChatRequest
-from app.services import chat_backup, chat_followup
+from app.services import chat_backup, chat_followup, chat_sources
 from app.services.chat_scope import Scope
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -229,13 +229,26 @@ Examples (message → authors / books / queries):
 page, so never guess what it is about: when the user only wants the page itself (to see, explain or
 summarize it), leave "queries" and "keywords" empty.
 
+5. Which books. Write "about":
+- "ruling": what is allowed, forbidden, obligatory, recommended or valid, or what someone must do
+  in practice: prayer, fasting, purity, marriage, money, food ("هل يجوز", "ما حكم", "ماذا علي",
+  "هل المناكير حاجب للوضوء"), even when it only names the matter ("الودائع البنكية").
+- "hadith": narrations or what the Prophet or the Imams said or taught, where a narration is from,
+  or the merit, reward or manners of something ("أحاديث عن الصبر", "ما فضل الصبر", "آداب الدعاء").
+- "tafsir": the meaning of a verse or sura, or a verse about something.
+- "": anything else: a person, history, a belief, a word, philosophy, grammar, usul al-fiqh.
+"otherSchools" is true only when the user asks for the view or the books of the Sunnis, of another
+school or scholar who is not Shia, or for a comparison between schools ("عند السنة", "المذاهب
+الأربعة", "ابن تيمية", "في صحيح البخاري", "دليل من كتبهم"); else false.
+
 If a previous conversation is given, the new message may depend on it ("and what about the
 second one?", "explain more", "and in fiqh?"): write the queries and keywords so that each stands
 on its own, naming the topic, person or book the conversation is about.
 
 Return only JSON:
 {"type": "content", "more": false, "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."],
-"books": ["..."], "titleWords": ["..."], "language": "", "volume": 0, "page": 0}"""
+"books": ["..."], "titleWords": ["..."], "language": "", "volume": 0, "page": 0,
+"about": "", "otherSchools": false}"""
 
 
 BOOKS_PROMPT = """أنت أمين مكتبة الثقلين، وهي مكتبة كتب إسلامية شيعية فيها أيضاً كتب لأهل السنة وغيرهم.
@@ -570,6 +583,9 @@ def _rewrite(
         info["type"] = "content"  # nothing to talk about, or it found what to search
     if history and out.get("more") is True and info["type"] in ("content", "book"):
         info["more"] = True
+    if out.get("about") in chat_sources.KINDS:
+        info["about"] = out["about"]
+        info["otherSchools"] = out.get("otherSchools") is True
     his_books = not named["books"] and only_his_books(question, named["authors"])
     if info["type"] == "content" and his_books:
         info["type"], keywords = "book", []
@@ -1373,6 +1389,24 @@ async def _ask(
     if more and queries:
         texts = queries  # «المزيد» itself is about nothing
     most = settings.chat_candidates * (2 if more else 1)  # some were shown already
+    prefer = None
+    if not about:
+        prefer = await chat_sources.preference(
+            result.rewrite.get("about"), result.rewrite.get("otherSchools"), _language(question)
+        )
+
+    async def library(vectors) -> list[dict]:
+        """The whole library, or the books this kind of question is answered from."""
+        if not prefer:
+            return await asyncio.to_thread(_search, settings, vectors, most)
+        result.rewrite["prefer"] = prefer.info()
+        groups = prefer.groups if prefer.only else [*prefer.groups, None]
+        lists = await asyncio.gather(
+            *(asyncio.to_thread(_search, settings, vectors, most, books) for books in groups)
+        )
+        if not prefer.only:
+            return chat_sources.arrange(lists[0], lists[1])[:most]
+        return [p for turn in zip_longest(*lists) for p in turn if p][:most]
 
     async def meaning() -> list[dict]:
         t = time.monotonic()
@@ -1388,20 +1422,16 @@ async def _ask(
             )
             found = [p for turn in zip_longest(*lists) for p in turn if p]
             found = found[: most]
+        elif scope and scope.book_ids:
+            found = await asyncio.to_thread(_search, settings, vectors, most, scope.book_ids)
         else:
-            found = await asyncio.to_thread(
-                _search,
-                settings,
-                vectors,
-                most,
-                scope.book_ids if scope else None,
-            )
+            found = await library(vectors)
         few = len(found) < MIN_SCOPED_HITS
         if scope and scope.book_ids and few and not scope.strict:
             # the named author or book holds too little: search the whole library instead
             scope.fallback = True
             result.rewrite["scope"] = scope.info()
-            found = await asyncio.to_thread(_search, settings, vectors, most)
+            found = await library(vectors)
         timings["searchMs"] = _ms(t)
         return found
 
@@ -1416,6 +1446,8 @@ async def _ask(
         timings["wordMs"] = result.words["ms"]
     if scope and scope.author_ids and not scope.fallback:
         worded = chat_scope.about_them(scope, named["authors"], worded)
+    if not (scope and scope.book_ids) or scope.fallback:
+        worded = chat_sources.within(prefer, worded)
     candidates = drop_front_matter(merge_candidates(found, worded), question)
     if more:
         candidates = chat_followup.leave_out(shown, candidates) or candidates
