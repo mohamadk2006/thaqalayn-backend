@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.models.chat import ChatPrompt, ChatRequest
-from app.services import chat_backup, chat_followup, chat_sources
+from app.services import chat_backup, chat_followup, chat_narrations, chat_sources
 from app.services.chat_scope import Scope
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -246,6 +246,19 @@ summarize it), leave "queries" and "keywords" empty.
 school or scholar who is not Shia, or for a comparison between schools ("عند السنة", "المذاهب
 الأربعة", "ابن تيمية", "في صحيح البخاري", "دليل من كتبهم"); else false.
 
+6. Narrations. When the user looks for a PARTICULAR narration and tells what it says in their own
+words ("في رواية إن العلماء ورثة الأنبياء", "حديث عن واحد سأل الإمام ..."), the books hold it in other
+words than theirs. In "narrations" write one item for each narration asked for, at most 3:
+- "text": how the narration itself most likely reads in the hadith books, 10 to 40 words, in its
+  classical Arabic wording as you remember it, never a description of it ("الروايات التي تذكر...");
+- "chapter": the heading of the chapter that al-Kafi, Bihar al-Anwar or another hadith book keeps it
+  under, with its subject ("باب كراهية التوقيت", "باب نوادر في فضل العلماء"): think of what it is REALLY
+  about, which the user's own words may not say;
+- "words": 1 or 2 runs of 2 to 4 words that stand side by side in it, the most distinctive ones and
+  those you are surest of.
+Two narrations in one message are two items. They are only searched for, so a good guess helps and a
+wrong one does no harm. [] when the message asks about a topic ("أحاديث عن الصبر") or a ruling.
+
 If a previous conversation is given, the new message may depend on it ("and what about the
 second one?", "explain more", "and in fiqh?"): write the queries and keywords so that each stands
 on its own, naming the topic, person or book the conversation is about.
@@ -253,7 +266,7 @@ on its own, naming the topic, person or book the conversation is about.
 Return only JSON:
 {"type": "content", "more": false, "reply": "", "queries": ["..."], "keywords": ["..."], "authors": ["..."],
 "books": ["..."], "titleWords": ["..."], "language": "", "volume": 0, "page": 0,
-"about": "", "otherSchools": false}"""
+"about": "", "otherSchools": false, "narrations": [{"text": "...", "chapter": "...", "words": ["..."]}]}"""
 
 
 BOOKS_PROMPT = """أنت أمين مكتبة الثقلين، وهي مكتبة كتب إسلامية شيعية فيها أيضاً كتب لأهل السنة وغيرهم.
@@ -580,7 +593,7 @@ def _rewrite(
             model,
             system,
             message,
-            600,
+            900,
             REWRITE_TIMEOUT,
             temperature=0,  # the same message should be understood the same way each time
         )
@@ -611,6 +624,9 @@ def _rewrite(
     if out.get("about") in chat_sources.KINDS:
         info["about"] = out["about"]
         info["otherSchools"] = out.get("otherSchools") is True
+    if info["type"] == "content" and info.get("about") != "ruling":
+        if narrations := chat_narrations.read(out.get("narrations")):
+            info["narrations"] = narrations
     his_books = not named["books"] and only_his_books(question, named["authors"])
     if info["type"] == "content" and his_books:
         info["type"], keywords = "book", []
@@ -1424,6 +1440,10 @@ async def _ask(
             result.rewrite.get("about"), result.rewrite.get("otherSchools"), _language(question)
         )
 
+    narrations = result.rewrite.get("narrations") or []
+    told_of = [t for n in narrations for t in (n["text"], n["chapter"])]
+    embedded = asyncio.ensure_future(asyncio.to_thread(_embed, settings, [*texts, *told_of]))
+
     async def library(vectors) -> list[dict]:
         """The whole library, or the books this kind of question is answered from."""
         if not prefer:
@@ -1439,7 +1459,7 @@ async def _ask(
 
     async def meaning() -> list[dict]:
         t = time.monotonic()
-        vectors = await asyncio.to_thread(_embed, settings, texts)
+        vectors = (await embedded)[: len(texts)]
         timings["embedMs"] = _ms(t)
         t = time.monotonic()
         if scope and len(scope.groups) > 1:
@@ -1464,13 +1484,39 @@ async def _ask(
         timings["searchMs"] = _ms(t)
         return found
 
+    async def each_narration() -> list[list[dict]]:
+        """The passages for each narration the user describes, searched by its likely text and
+        chapter: in the main hadith books, when those are preferred."""
+        if not narrations:
+            return []
+        vectors = (await embedded)[len(texts) :]
+        books = prefer.groups[0] if prefer else None
+        books = scope.book_ids if scope and scope.book_ids else books
+        main = {str(b) for b in books or []}
+
+        async def one(n: int, narration: dict) -> list[dict]:
+            near, (exact, _) = await asyncio.gather(
+                asyncio.to_thread(_search, settings, vectors[2 * n : 2 * n + 2], 6, books),
+                _word_search(settings, narration["words"], scope),
+            )
+            exact.sort(key=lambda p: str(p["bookId"]) not in main)
+            return drop_front_matter(merge_candidates(near, exact), question)
+
+        try:
+            return await asyncio.gather(*(one(n, x) for n, x in enumerate(narrations)))
+        except Exception:  # noqa: BLE001 -- the usual searches can answer without it
+            logging.getLogger(__name__).warning("the search for a narration failed", exc_info=True)
+            return []
+
     say("search", "start")
     words_task = (
         _word_search(settings, keywords, scope)
         if settings.chat_word_search
         else asyncio.sleep(0, result=([], {}))
     )
-    found, (worded, result.words) = await asyncio.gather(meaning(), words_task)
+    found, (worded, result.words), told = await asyncio.gather(
+        meaning(), words_task, each_narration()
+    )
     if result.words:
         timings["wordMs"] = result.words["ms"]
     if scope and scope.author_ids and not scope.fallback:
@@ -1478,6 +1524,8 @@ async def _ask(
     if not (scope and scope.book_ids) or scope.fallback:
         worded = chat_sources.within(prefer, worded)
     candidates = drop_front_matter(merge_candidates(found, worded), question)
+    if told:
+        candidates = chat_narrations.first_places(told, candidates)
     if more:
         candidates = chat_followup.leave_out(shown, candidates) or candidates
     await add_authors(candidates)
@@ -1505,6 +1553,8 @@ async def _ask(
     notes = [page_note, NONE_HELPS_NOTE if none_helps else ""]
     if more:
         notes.append(chat_followup.more_note(queries))
+    if narrations:
+        notes.append(chat_narrations.NOTE)
     if about:
         notes.append(ONE_BOOK_NOTE.format(title=about.title))
     if scope:
