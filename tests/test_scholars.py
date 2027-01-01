@@ -75,6 +75,35 @@ async def test_a_short_name_searches_his_books_and_his_recorded_lessons(library)
     assert "تقرير بحث" in scholars.note(scope.meant)
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("السيد السستاني", ["السيد علي السيستاني"]),
+        ("السيستاتي", ["السيد علي السيستاني"]),
+        ("الشيد الخامنئي", ["السيد علي الخامنئي"]),
+        ("الطبرصي", ["الشيخ الطبرسي"]),
+        ("السيد الحيدري", []),
+        ("الصدز", []),  # too short to tell
+        ("الإمام الخويي الكبير", []),
+    ],
+)
+async def test_a_name_with_one_letter_wrong(session, name, expected):
+    assert [s.name for s in await scholars.misspelled(session, name)] == expected
+
+
+async def test_a_name_an_author_has_is_not_a_misspelling(session):
+    name = "محمد بن جرير الطبري"
+    session.add(Author(id=BASE + 90, name=name, name_norm=normalize(name)))
+    await session.flush()
+    assert await scholars.misspelled(session, "الطبري") == []
+
+
+async def test_a_misspelled_name_searches_his_books(library):
+    scope = await chat_scope.resolve(library, ["السيد الخوئتي"], [])
+    assert ours(scope.author_ids) == {1, 2} and scope.ignored == []
+    assert "المقصود بـ«السيد الخوئتي»" in scholars.note(scope.meant)
+
+
 async def test_a_shared_name_searches_all_who_are_meant(library):
     scope = await chat_scope.resolve(library, ["السيد الصدر"], [])
     assert ours(scope.author_ids) == {6, 7, 10}
@@ -92,6 +121,11 @@ async def test_other_authors_are_matched_as_before_or_without_the_middle_name(li
 async def test_a_book_request_knows_the_scholar_too(library):
     books = await book_finder.find(library, book_finder.Wanted(authors=["الشيخ يوسف البحراني"]))
     assert ours(int(b["workId"]) for b in books) == {9}
+
+
+def test_names_people_use_for_marjas_today():
+    assert [s.name for s in scholars.meant("الشيخ وحيد")] == ["الشيخ وحيد الخراساني"]
+    assert [s.name for s in scholars.meant("السيد القائد")] == ["السيد علي الخامنئي"]
 
 
 def test_no_note_when_the_name_is_already_the_full_one():

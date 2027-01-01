@@ -7,7 +7,7 @@ from sqlalchemy import func
 
 from app.config import Settings
 from app.models.library import Author, Book, Page, Subject, Work, WorkSubject
-from app.services import book_finder, book_pages
+from app.services import book_finder, book_pages, scholars
 from app.services.arabic import normalize
 from app.services.book_finder import Wanted, find
 
@@ -115,7 +115,7 @@ async def test_a_longer_title_than_the_librarys(library):
      ("كامل", "جامع", False), ("عين", "عيب", False), ("الصبر", "البرص", False)],
 )  # fmt: skip
 def test_one_letter_off(a, b, same):
-    assert book_finder.one_letter_off(a, b) is same
+    assert scholars.one_letter_off(a, b) is same
 
 
 async def test_honorifics_are_not_words_of_a_title(library):

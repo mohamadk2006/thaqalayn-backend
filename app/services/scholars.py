@@ -40,12 +40,12 @@ SCHOLARS = {
     "khomeini": _s("السيد روح الله الخميني", "السيد الخميني", "الخميني|روح الله الخميني|الإمام الخميني|روح الله الموسوي الخميني", "الخميني"),
     "mustafa_khomeini": _s("السيد مصطفى الخميني", "السيد مصطفى الخميني", "مصطفى الخميني"),
     "sistani": _s("السيد علي السيستاني", "السيد السيستاني|السيد علي الحسيني السيستاني", "السيستاني|علي السيستاني|علي الحسيني السيستاني", "السيستاني"),
-    "khamenei": _s("السيد علي الخامنئي", "السيد الخامنئي", "الخامنئي|علي الخامنئي|الإمام الخامنئي"),
+    "khamenei": _s("السيد علي الخامنئي", "السيد الخامنئي", "الخامنئي|علي الخامنئي|الإمام الخامنئي|السيد القائد|الإمام القائد"),
     "borujerdi": _s("السيد حسين البروجردي", "السيد البروجردي", "البروجردي|حسين البروجردي", "البروجردي"),
     "isfahani": _s("الشيخ محمد حسين الأصفهاني (الكمباني)", "الشيخ الأصفهاني", "محمد حسين الأصفهاني|المحقق الأصفهاني|الكمباني|المحقق الكمباني|الأصفهاني الكمباني|الغروي الأصفهاني", "الأصفهاني"),
     "abulhasan": _s("السيد أبو الحسن الأصفهاني", "السيد أبو الحسن الموسوي الإصفهاني", "السيد الأصفهاني|أبو الحسن الأصفهاني"),
     "akhund": _s("الآخوند الخراساني", "الآخوند الخراساني", "الآخوند|المحقق الخراساني|صاحب الكفاية|محمد كاظم الخراساني"),
-    "wahid": _s("الشيخ وحيد الخراساني", "الشيخ وحيد الخراساني", "الوحيد الخراساني|وحيد الخراساني|حسين الوحيد الخراساني"),
+    "wahid": _s("الشيخ وحيد الخراساني", "الشيخ وحيد الخراساني", "الوحيد الخراساني|وحيد الخراساني|حسين الوحيد الخراساني|الشيخ وحيد|الشيخ الوحيد"),
     "ansari": _s("الشيخ مرتضى الأنصاري", "الشيخ الأنصاري", "الأنصاري|مرتضى الأنصاري|الشيخ الأعظم|الشيخ الأعظم الأنصاري"),
     "yazdi": _s("السيد محمد كاظم اليزدي", "السيد اليزدي|السيد محمد كاظم الطباطبائي اليزدي", "اليزدي|كاظم اليزدي|محمد كاظم اليزدي|صاحب العروة|الطباطبائي اليزدي"),
     "jawahiri": _s("الشيخ محمد حسن النجفي (صاحب الجواهر)", "الشيخ الجواهري", "صاحب الجواهر|محمد حسن النجفي"),
@@ -136,6 +136,8 @@ SHARED = {
     "العلامة": ("allama_hilli", "tabatabai"),
 }
 
+MIN_MISSPELLED = 7  # letters, «ال» among them: shorter names are one letter from too many others
+
 # Those who give rulings today: what a printed book says may not be their ruling any more.
 MARJAS_TODAY = {
     SCHOLARS[k]
@@ -209,6 +211,58 @@ def meant(name: str) -> list[Scholar]:
             return []
         words.pop(0)
     return []
+
+
+def one_letter_off(a: str, b: str) -> bool:
+    """Whether one letter added, dropped or changed, or two neighbours swapped, turns a into b."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 4:
+        return False
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    x, y = a[i:], b[i:]
+    return x[1:] == y[1:] or x[1:] == y or x == y[1:] or (x[:2] == y[:2][::-1] and x[2:] == y[2:])
+
+
+def _like(name: str) -> tuple[str, list[Scholar]]:
+    """(the word misspelled, the scholars whose name this is but for a letter of it)."""
+    words = _key(name).split()
+    while len(words) > 1 and any(w == words[0] or _slip(words[0], w) for w in _TITLES):
+        words.pop(0)
+    found: dict[str, list[str]] = {}
+    for known, keys in _NAMES.items():
+        other = known.split()
+        if len(other) != len(words):
+            continue
+        wrong = [(w, o) for w, o in zip(words, other, strict=True) if w != o]
+        if not wrong:  # only the title was misspelled
+            return "", [SCHOLARS[k] for k in keys]
+        if len(wrong) == 1 and len(wrong[0][0]) >= MIN_MISSPELLED and one_letter_off(*wrong[0]):
+            found.setdefault(wrong[0][0], []).extend(keys)
+    if len(found) != 1:
+        return "", []
+    word, keys = next(iter(found.items()))
+    return word, [SCHOLARS[k] for k in dict.fromkeys(keys)]
+
+
+def _slip(word: str, title: str) -> bool:
+    return word.startswith("ال") and title.startswith("ال") and one_letter_off(word, title)
+
+
+async def misspelled(session: AsyncSession, name: str) -> list[Scholar]:
+    """The scholars meant by a name with one letter wrong («السستاني»). Not when an author of the
+    library has that very name: «الطبري» is not «الطبرسي»."""
+    word, found = _like(name)
+    if not found or len(found) > 1:
+        return []
+    if word:
+        sql = "SELECT 1 FROM authors WHERE ' ' || name_norm || ' ' LIKE :p LIMIT 1"
+        for form in {word, normalize(word), word.removeprefix("ال")}:
+            if (await session.execute(text(sql), {"p": f"% {form} %"})).first():
+                return []
+    return found
 
 
 def note(asked: dict[str, list[Scholar]]) -> str:

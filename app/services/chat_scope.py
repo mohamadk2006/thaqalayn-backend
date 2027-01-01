@@ -136,6 +136,10 @@ async def resolve(session: AsyncSession, authors: list[str], books: list[str]) -
         if rows:
             scope.author_ids += [r[0] for r in rows]
             scope.authors += [r[1] for r in rows]
+        elif known := await scholars.misspelled(session, name):
+            scope.author_ids += await scholars.author_ids(session, known)
+            scope.authors += [s.name for s in known]
+            scope.meant[name] = known
         else:
             scope.ignored.append(name)
     for title in books:

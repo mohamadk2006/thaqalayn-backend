@@ -124,6 +124,9 @@ async def _author_ids(session: AsyncSession, names: list[str]) -> list[int]:
                 found += (
                     await session.scalars(select(Author.id).where(_family_only(words[-1])))
                 ).all()
+            if not found:  # «السستاني»
+                meant = await scholars.misspelled(session, name)
+                found = await scholars.author_ids(session, meant, translations=True)
             author_ids += found
     return author_ids
 
@@ -164,19 +167,6 @@ def _bare(word: str) -> str:
     return word[2:] if word.startswith("ال") and len(word) > 4 else word
 
 
-def one_letter_off(a: str, b: str) -> bool:
-    """Whether one letter added, dropped or changed, or two neighbours swapped, turns a into b."""
-    if a == b:
-        return True
-    if abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 4:
-        return False
-    i = 0
-    while i < min(len(a), len(b)) and a[i] == b[i]:
-        i += 1
-    x, y = a[i:], b[i:]
-    return x[1:] == y[1:] or x[1:] == y or x == y[1:] or (x[:2] == y[:2][::-1] and x[2:] == y[2:])
-
-
 async def _closest(session: AsyncSession, words: list[str]) -> list[int]:
     """The works whose title is the one asked for but for a letter («مفاتح الجنان»), else those
     whose whole title is at least half of it («أصول الفلسفة» for «... والمذهب الواقعي»)."""
@@ -188,7 +178,7 @@ async def _closest(session: AsyncSession, words: list[str]) -> list[int]:
         _titles = (time.monotonic(), [(i, _title_words(t), lang == "ar") for i, t, lang in rows])
     asked = [_bare(w) for w in words]
     held = {w for _, title, _ in _titles[1] for w in title}
-    near = {w: [a for a in asked if one_letter_off(a, w)] for w in held}
+    near = {w: [a for a in asked if scholars.one_letter_off(a, w)] for w in held}
     scored = []
     for work_id, title, arabic in _titles[1]:
         found = {a for w in title for a in near[w]}

@@ -215,7 +215,9 @@ distinctive, give no keywords: an empty list is better than a common one.
 المفيد", "الشيخ الصدوق", "العلامة المجلسي") or a named BOOK ("الكافي", "نهج البلاغة", "بحار
 الأنوار") says, write that name in "authors" or "books", as the user wrote it. The search is
 then limited to those books, so do NOT repeat the name inside "queries" or "keywords": write
-the topic only (a name there only pulls the books' title pages). Only for an author or book the
+the topic only (a name there only pulls the books' title pages). The exact word search is then
+inside their books too, so always give it 1 or 2 "keywords" that name the matter itself as such a book
+writes it, even a single word ("التطبير", "الشطرنج", "إذن الولي"), never only the scholar's name. Only for an author or book the
 user names. Not for a person the question is merely about (the Prophet, the Imams, a
 companion, a narrator) and not for a topic. When unsure, leave both lists empty.
 Examples (message → authors / books / queries):
