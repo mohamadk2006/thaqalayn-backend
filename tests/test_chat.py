@@ -1339,6 +1339,36 @@ async def test_a_cited_page_is_the_first_source(rewriting, logged, monkeypatch, 
     assert "لم يذكر السائل الجزء" in sent[0]
 
 
+@pytest.mark.parametrize("opening", [True, False])
+async def test_the_answer_says_why_the_first_page_is_not_page_one(
+    rewriting, logged, monkeypatch, opening
+):
+    from app.services import book_pages, chat_scope
+
+    page = {**PASSAGE, "bookId": "2136", "sequence": 7, "page": "7", "foundBy": "page"}
+    sent = []
+
+    async def find_page(settings, question, rewrite):
+        return book_pages.Found([page], "كفاية الأصول", (1, 480), opening=opening)
+
+    async def resolve(session, authors, books):
+        return chat_scope.Scope()
+
+    base, _ = fake_post()
+
+    def post(url, body, headers, timeout):
+        if body["systemInstruction"]["parts"][0]["text"].startswith("You prepare searches"):
+            return cited_page(page=1, queries=[])
+        sent.append(body["contents"][0]["parts"][0]["text"])
+        return base(url, body, headers, timeout)
+
+    monkeypatch.setattr(chat_scope, "resolve", resolve)
+    monkeypatch.setattr(chat_service, "_find_page", find_page)
+    monkeypatch.setattr(chat_service, "_post", post)
+    assert (await _ask(rewriting, "كفاية الأصول الصفحة الأولى")).json()["status"] == "ok"
+    assert ("فهذه أول صفحة فيها نص" in sent[0]) is opening
+
+
 async def test_a_page_the_book_does_not_have_is_said_without_a_second_call(
     rewriting, logged, monkeypatch
 ):

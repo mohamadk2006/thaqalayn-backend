@@ -234,7 +234,8 @@ Examples (message → authors / books / queries):
 "الكافي ج2 ص222"), the type is "content" and the server reads that very page: write the number in
 "page", the volume in "volume" (0 when not given) and the title in "books". You have not seen the
 page, so never guess what it is about: when the user only wants the page itself (to see, explain or
-summarize it), leave "queries" and "keywords" empty.
+summarize it), leave "queries" and "keywords" empty. The first page, where the book begins, or the
+page that has text (after a cover was shown) is page 1.
 
 5. Which books. Write "about":
 - "ruling": what is allowed, forbidden, obligatory, recommended or valid, or what someone must do
@@ -1418,6 +1419,8 @@ async def _ask(
             )
             if found_page.volumes > 1 and not result.rewrite["volume"] and not found_page.quoted:
                 page_note += PAGE_NOTE_VOLUMES.format(where=_where(cited[0]))
+            if found_page.opening:
+                page_note += PAGE_NOTE_OPENING
         elif found_page.title and not search:
             _reply(result, _no_such_page(question, page, found_page), say, emit)
             return
@@ -1620,6 +1623,10 @@ PAGE_NOTE_SEARCHED = (
 PAGE_NOTE_VOLUMES = (
     " لم يذكر السائل الجزء، وللكتاب أكثر من جزء فيه صفحة بهذا الرقم: نبّهه إلى أن هذا من {where}، "
     "وأن له أن يحدّد جزءاً آخر."
+)
+PAGE_NOTE_OPENING = (
+    " وقد طلب الصفحة الأولى، وأول صفحات هذا الكتاب غلاف وبيانات نشر لا نص فيها، فهذه أول صفحة فيها نص: "
+    "قل ذلك في جملة مع رقمها، وإن كانت من مقدمة الكتاب لا من متنه فنبّه إليه."
 )
 NO_SUCH_PAGE = {
     "ar": "وجدت في المكتبة كتاب «{title}»، لكن ليس فيه صفحة برقم {page}{range}. أرقام الصفحات تختلف من "

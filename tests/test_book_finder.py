@@ -205,6 +205,52 @@ async def test_a_page_or_book_that_is_not_there(pages):
     assert found.title is None and found.passages == []
 
 
+TEXT = "قال الإمام إن الصبر من الإيمان بمنزلة الرأس من الجسد " * 12
+CREDITS = "الطبعة الأولى الناشر دار الكتب جميع حقوق الطبع محفوظة " * 12
+
+
+@pytest.fixture
+async def opening(library, tmp_path):
+    """Writes the first pages of 77000011: [(printed number, text)]."""
+
+    async def write(*pages):
+        out = []
+        for n, (number, words) in enumerate(pages, 1):
+            kind = "frontMatter" if number.startswith("0.") else "main"
+            library.add(
+                Page(
+                    book_id=77000011, sequence=n, page_number=number, page_type=kind,
+                    search_tsv=func.to_tsvector("simple", ""),
+                )
+            )  # fmt: skip
+            block = {"id": f"b{n}", "type": "text", "order": 0, "text": words}
+            out.append({"id": f"p{n}", "sequence": n, "pageNumber": number, "blocks": [block]})
+        (tmp_path / "77000011.json").write_text(json.dumps({"pages": out, "toc": []}))
+        await library.flush()
+        settings = Settings(books_root=tmp_path)
+        return await book_pages.find(
+            library, settings, "زقزقة العصافير", [], 1, 1, "الصفحة الاولى"
+        )
+
+    return write
+
+
+async def test_the_first_page_is_the_first_with_text(opening):
+    found = await opening(("1", "عنوان"), ("2", ""), ("3", CREDITS), ("4", TEXT), ("5", TEXT))
+    assert found.opening and [p["page"] for p in found.passages] == ["4", "3", "5"]
+
+
+async def test_a_first_page_with_text_stays(opening):
+    found = await opening(("0.1", "غلاف"), ("1", TEXT), ("2", TEXT))
+    assert not found.opening and found.passages[0]["page"] == "1"
+
+
+async def test_a_book_with_no_page_one_opens_where_its_text_begins(opening):
+    found = await opening(("0.1", "غلاف"), ("0.2", TEXT), ("501", TEXT))
+    assert found.opening and [p["page"] for p in found.passages] == [None, None, "501"]
+    assert found.passages[0]["sequence"] == 2
+
+
 async def test_a_long_title_half_remembered(library):
     ids = await book_finder.titled(library, "زقزقة العصافير في الحدائق", [])
     assert ids[0] == 7_700_001

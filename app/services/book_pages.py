@@ -30,6 +30,21 @@ WIDE_CHARS = 3600
 BEFORE_CHARS = 500
 AFTER_CHARS = 1000
 
+# «الصفحة الأولى»: page 1 of most books is the cover, and nobody asks to have a title explained
+OPENING_PAGES = 40  # the first pages looked through for the one where the text begins
+TEXT_WORDS = 90  # fewer is a title, a blank page, a dedication
+# What a publication page says; two of them make it one, three when it is long.
+PUBLICATION = [
+    normalize(w)
+    for w in (
+        "الطبعة", "الناشر", "ناشر", "حقوق", "ردمك", "شابك", "isbn", "الإيداع", "المطبعة", "مطبعة", "چاپ", "چاپخانه",
+        "نام كتاب", "اسم الكتاب", "سرشناسه", "تاليف", "المؤلف", "انتشارات", "كتابخانه", "ص ب", "تلفون", "تيراژ", "فهرسة",
+        "تحقيق", "ترجمة", "copyright", "reserved", "للنشر", "والتوزيع", "ه ق", "ه ش", "bp", "فهرستنويسى", "كتابنامه",
+    )
+]  # fmt: skip
+PUBLICATION_WORDS = 330
+LONG_PUBLICATION_WORDS = 600
+
 
 @dataclass
 class Found:
@@ -38,6 +53,7 @@ class Found:
     pages: tuple[int, int] | None = None  # its first and last page, when they are known
     volumes: int = 1  # how many volumes of the title have a page of this number
     quoted: bool = False  # the message's words are on the page
+    opening: bool = False  # page 1 holds no text: this is the page where the text begins
 
 
 def _runs(text: str) -> set[tuple[str, ...]]:
@@ -67,8 +83,26 @@ def _choose(settings: Settings, rows: list, question: str) -> tuple[object, bool
     return (rows[shared.index(best)], True) if best >= 3 else (rows[0], False)
 
 
+def _is_text(page: str | None) -> bool:
+    """Whether the page is part of the book's text: no title, blank or publication page."""
+    words = normalize(page or "").split()
+    if len(words) < TEXT_WORDS:
+        return False
+    said = f" {' '.join(words)} "
+    signs = sum(f" {w} " in said for w in PUBLICATION)
+    return signs < 2 or len(words) > (PUBLICATION_WORDS if signs == 2 else LONG_PUBLICATION_WORDS)
+
+
+def _opening(settings: Settings, book_id: int, sequence: int) -> int | None:
+    """The first page with text from this one on; None when there is none near."""
+    for n in range(sequence, sequence + OPENING_PAGES):
+        if _is_text(_text(settings, book_id, n)):
+            return n
+    return None
+
+
 def _around(
-    settings: Settings, row, author: str | None, labels: dict[int, str] | None = None
+    settings: Settings, row, author: str | None, labels: dict[int, str | None] | None = None
 ) -> list[dict]:
     """The page, the one before it and the one after it, as the chat's passages. `labels`: the
     printed numbers by sequence, when they are known."""
@@ -239,6 +273,8 @@ async def find(
     for book_id, sequence in rows:
         at.setdefault(book_id, sequence)
     held = [_Row(b, at[b.id], str(page)) for b in books if b.id in at]
+    if page == 1 and not any(r.work_id == first.work_id for r in held):
+        held.insert(0, _Row(first, 1, "1"))  # numbered from elsewhere: its first page all the same
     if not held:
         return found
     row, found.quoted = await asyncio.to_thread(_choose, settings, held, question)
@@ -246,7 +282,19 @@ async def find(
         return found  # only a less likely book has such a page: say so rather than guess
     found.title = row.title
     found.volumes = sum(r.work_id == row.work_id for r in held)
-    found.passages = await asyncio.to_thread(_around, settings, row, by_id[row.id].name)
+    labels = None
+    if page == 1 and not found.quoted:
+        begins = await asyncio.to_thread(_opening, settings, row.id, row.sequence)
+        if begins and (begins != row.sequence or row.id not in at):
+            row.sequence, found.opening = begins, True
+            near = Page.sequence.between(begins - 1, begins + 1)
+            numbers = select(Page.sequence, Page.page_number).where(Page.book_id == row.id, near)
+            # "0.9" is our own count of the pages before page 1: nothing printed on them
+            labels = {
+                s: None if number.startswith("0.") else number
+                for s, number in await session.execute(numbers)
+            }
+    found.passages = await asyncio.to_thread(_around, settings, row, by_id[row.id].name, labels)
     return found
 
 
