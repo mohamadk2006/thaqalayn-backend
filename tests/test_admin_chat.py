@@ -103,7 +103,7 @@ async def admin():
     await _clean()
 
 
-@pytest.mark.parametrize("url", ["/admin/chat", "/admin/chat/data"])
+@pytest.mark.parametrize("url", ["/admin/chat", "/admin/chat/data", "/admin/chat/chats"])
 async def test_requires_the_admin_login_and_is_never_stored(admin, url):
     async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test") as c:
         assert (await c.get(url)).status_code == 401
@@ -233,3 +233,41 @@ def test_what_is_kept_is_what_each_model_was_sent(monkeypatch):
         assert kept["system"] == body["systemInstruction"]["parts"][0]["text"]
         assert kept["user"] == body["contents"][0]["parts"][0]["text"]
     assert info["sent"]["result"]["queries"] == ["الصبر"]
+
+
+async def test_a_chat_is_followed_question_by_question(admin):
+    user, chat, single = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await _sql("INSERT INTO users (id, email) VALUES (:u, :e)", u=user, e=f"{user}@flow.invalid")
+    try:
+        for c in (chat, single):
+            await _sql("INSERT INTO chat_conversations (id, user_id, title) VALUES (:c, :u, 't')",
+                       c=c, u=user)  # fmt: skip
+        await _log(single)
+        ids = [await _log(chat), await _log(chat, status="error"), await _log(chat)]
+        await _sql("UPDATE chat_requests SET rewrite = rewrite || '{\"more\": true}'"
+                   " WHERE id = :r", r=ids[2])  # fmt: skip
+        listed = {c["id"]: c for c in (await admin.get("/admin/chat/chats")).json()}
+        assert str(single) not in listed  # one question: nothing to follow
+        found = listed[str(chat)]
+        assert (found["questions"], found["problems"], found["first"]) == (3, 1, QUESTION)
+        r = await admin.get(f"/admin/chat/chats/{chat}")
+        turns = r.json()
+        assert [t["id"] for t in turns] == ids and "secret-person" not in r.text
+        assert [t["more"] for t in turns] == [False, False, True]
+        assert turns[0]["searched"] == ["عبارة"] and turns[0]["answer"] == "الجواب"
+        assert turns[1]["reason"] and turns[0]["steps"][-1]["node"] == "reply"
+        one = (await admin.get(f"/admin/chat/runs/{ids[0]}")).json()
+        assert (one["chat"], one["chatQuestions"]) == (str(chat), 3)
+        await _sql("UPDATE chat_conversations SET deleted_at = now() WHERE id = :c", c=chat)
+        assert (await admin.get(f"/admin/chat/chats/{chat}")).status_code == 404
+        assert str(chat) not in {c["id"] for c in (await admin.get("/admin/chat/chats")).json()}
+        assert (await admin.get(f"/admin/chat/chats/{uuid.uuid4()}")).status_code == 404
+    finally:
+        await _sql("DELETE FROM users WHERE id = :u", u=user)
+
+
+def test_every_answer_prompt_says_how_to_address_the_reader():
+    talk = chat_service.chat_followup.TALK_PROMPT
+    for prompt in (chat_service.SYSTEM_PROMPT, chat_service.BOOKS_PROMPT, talk):
+        assert "لا\n  تخاطبه بالمؤنث إلا إذا ظهر من كلامه" in prompt
+    assert "general masculine" in chat_service.REWRITE_PROMPT

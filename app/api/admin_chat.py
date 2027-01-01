@@ -6,6 +6,7 @@ Same login as the rest of the panel; one self-contained HTML file, like /admin/s
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from pathlib import Path
 from typing import Literal
 
@@ -50,3 +51,24 @@ async def run(
     if found is None:
         raise HTTPException(404, "No such question")
     return found
+
+
+@router.get("/chats")
+async def chats(
+    response: Response,
+    span: Literal["day", "week"] = "day",
+    session: AsyncSession = Depends(get_session),
+) -> list[dict]:
+    response.headers.update(_PRIVATE)
+    return await chat_flow.chats(session, HOURS[span])
+
+
+@router.get("/chats/{conversation_id}")
+async def chat(
+    conversation_id: uuid.UUID, response: Response, session: AsyncSession = Depends(get_session)
+) -> list[dict]:
+    response.headers.update(_PRIVATE)
+    turns = await chat_flow.chat(session, conversation_id)
+    if turns is None:
+        raise HTTPException(404, "No such chat")
+    return turns

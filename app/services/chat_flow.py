@@ -11,6 +11,7 @@ Questions refused up front by the limits are not logged, so they are not counted
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from collections import Counter, defaultdict
 from statistics import median
 
@@ -181,6 +182,9 @@ async def run(session: AsyncSession, request_id: int) -> dict | None:
                r.output_tokens, r.embed_ms, r.search_ms, r.sources AS used,
                (SELECT m.sources FROM chat_messages m WHERE m.conversation_id = r.conversation_id
                 AND m.request_id = r.id LIMIT 1) AS shown,
+               r.conversation_id AS chat,
+               (SELECT count(*) FROM chat_requests o WHERE o.conversation_id = r.conversation_id)
+                   AS chat_questions,
                (SELECT p.prompts FROM chat_prompts p WHERE p.request_id = r.id) AS prompts
         FROM chat_requests r WHERE r.id = :id"""), {"id": request_id})).mappings().one())
     out = {**trace(dict(row)), "deleted": more["deleted"]}
@@ -191,6 +195,7 @@ async def run(session: AsyncSession, request_id: int) -> dict | None:
     fields = ("bookId", "title", "author", "volume", "page", "score", "foundBy", "text")
     return {
         **out,
+        "chat": more["chat"], "chatQuestions": more["chat_questions"],
         "question": more["question"], "answer": more["answer"], "error": more["full_error"],
         "finish": more["finish_reason"],
         "tokens": {"in": more["prompt_tokens"], "out": more["output_tokens"]},
@@ -233,3 +238,44 @@ async def overview(session: AsyncSession, settings: Settings, hours: int) -> dic
         },
         "recent": recent, "problems": problems,
     }  # fmt: skip
+
+
+CHATS = 50  # chats listed, the newest first
+
+
+async def chats(session: AsyncSession, hours: int) -> list[dict]:
+    """The chats of several questions that were active in the last `hours`: how each began, how
+    many questions it holds and how many of them got no answer. Deleted chats are left out."""
+    rows = await session.execute(text(f"""
+        SELECT r.conversation_id AS id, count(*) AS questions, max(r.created_at) AS at,
+               count(*) FILTER (WHERE r.status <> 'ok') AS problems,
+               left((array_agg(r.message ORDER BY r.id))[1], 160) AS first
+        FROM chat_requests r
+        WHERE r.conversation_id IN (
+            SELECT conversation_id FROM chat_requests
+            WHERE created_at > now() - make_interval(hours => :hours))
+        GROUP BY r.conversation_id
+        HAVING count(*) > 1 AND NOT bool_or({_DELETED})
+        ORDER BY max(r.id) DESC LIMIT :limit"""), {"hours": hours, "limit": CHATS})  # fmt: skip
+    return [dict(r) for r in rows.mappings()]
+
+
+async def chat(session: AsyncSession, conversation_id: uuid.UUID) -> list[dict] | None:
+    """A chat's questions in order, each with its path, how it was understood in the light of the
+    ones before, and its answer. None when there is no such chat or its user deleted it."""
+    of = {"chat": conversation_id}
+    rows = (await session.execute(
+        text(_ROWS + " WHERE conversation_id = :chat ORDER BY id"), of)).mappings()  # fmt: skip
+    turns = [trace(dict(r)) for r in rows]
+    texts = {r["id"]: r for r in (await session.execute(text(f"""
+        SELECT r.id, {_DELETED} AS deleted, r.message AS question, r.answer,
+               r.rewrite->>'type' AS type, coalesce((r.rewrite->>'more')::boolean, false) AS more,
+               coalesce(r.rewrite->'searched', r.rewrite->'queries') AS searched
+        FROM chat_requests r WHERE r.conversation_id = :chat"""), of)).mappings()}  # fmt: skip
+    if not turns or any(t["deleted"] for t in texts.values()):
+        return None
+    for turn in turns:
+        told = texts[turn["id"]]
+        turn |= {k: told[k] for k in ("question", "answer", "type", "more")}
+        turn["searched"] = told["searched"] or []
+    return turns

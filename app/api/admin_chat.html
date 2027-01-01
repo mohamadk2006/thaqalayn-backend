@@ -74,6 +74,9 @@ header .grow { flex: 1 1 220px; }
 .runs button:hover { background: var(--soft); } .runs button[aria-pressed=true] { background: var(--run-bg); border-inline-start-color: var(--run); } .runs button:focus-visible { outline-offset: -3px; }
 .runs .q { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.5; }
 .runs .m { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: .8125rem; color: var(--muted); }
+.turn .no { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--soft); border: 1px solid var(--line); font-size: .8125rem; display: inline-grid; place-items: center; margin-inline-end: 8px; }
+.turn .ask { display: flex; align-items: flex-start; font-weight: 600; line-height: 1.5; } .turn .ai { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: .875rem; line-height: 1.6; margin-block: 4px; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); }
+.turn .saw { display: block; font-size: .8125rem; color: var(--muted); } .turn .tag { margin-top: 4px; }
 .red { color: var(--bad); } .green { color: var(--run); } .gold { color: var(--warn); }
 .io { display: grid; grid-template-columns: 1fr 1fr; } .io > div { padding: 12px 14px; min-width: 0; } .io > div + div { border-inline-start: 1px solid var(--line); }
 .io > div > h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -107,10 +110,10 @@ table { width: 100%; border-collapse: collapse; font-size: .875rem; } th, td { t
 <div class="below">
   <section class="panel" aria-labelledby="h-runs">
     <div class="top"><h2 id="h-runs">الأسئلة</h2><button type="button" id="follow" aria-pressed="true">متابعة الجديد</button>
-      <div class="seg" id="which" role="group" aria-label="القائمة"><button type="button" data-v="recent" aria-pressed="true">الكل</button><button type="button" data-v="problems" aria-pressed="false">بلا جواب</button></div></div>
+      <div class="seg" id="which" role="group" aria-label="القائمة"><button type="button" data-v="recent" aria-pressed="true">الكل</button><button type="button" data-v="chats" aria-pressed="false">المحادثات</button><button type="button" data-v="problems" aria-pressed="false">بلا جواب</button></div></div>
     <div class="runs" id="runs"></div>
   </section>
-  <section class="panel" aria-labelledby="h-node"><div class="top"><h2 id="h-node"></h2><span class="small muted num" id="node-info"></span></div><div id="inspect"></div></section>
+  <section class="panel" aria-labelledby="h-node"><div class="top"><h2 id="h-node"></h2><button type="button" id="whole" hidden></button><span class="small muted num" id="node-info"></span></div><div id="inspect"></div></section>
 </div>
 </main>
 <script>
@@ -152,7 +155,7 @@ const TYPES = { content: "سؤال علمي", book: "طلب كتاب", talk: "م
 const SAID = { 200: ["ok", "أجاب"], 429: ["no", "الحصة"], 0: ["no", "لم يرد"] }, said = s => SAID[s] || ["no", "مشغول"];
 const FOUND = { meaning: "بالمعنى", words: "بالكلمات", catalog: "من الفهرس", page: "الصفحة المطلوبة" };
 const COLS = 7, FULLW = PAD * 2 + STEP * (COLS - 1) + W, FULLH = 540;
-let data = null, span = "day", mode = "one", which = "recent", follow = true, run = null, detail = null, node = "ask", zoom = 1, fitted = true, loadedAt = 0, failing = false, turn = 0, timers = [], playing = null;
+let data = null, span = "day", mode = "one", which = "recent", follow = true, run = null, detail = null, chats = null, thread = null, node = "ask", zoom = 1, fitted = true, loadedAt = 0, failing = false, turn = 0, timers = [], playing = null;
 
 // ── the canvas ──
 const left = col => PAD + (COLS - 1 - col) * STEP; // right to left, like the page
@@ -256,7 +259,11 @@ function stepIO(id, d, step) {
     case "failed": return [[block("السؤال", d.question)], [say(REASONS[d.reason], "red"), d.error ? block("نص الخطأ", d.error, { open: false }) : null]];
   }
 }
+function wholeButton() { // from a question to its chat, unless that chat is the list already open
+  $("whole").hidden = mode === "all" || !(detail?.chatQuestions > 1) || detail.id !== run?.id || thread?.id === detail.chat; if (detail?.chat) $("whole").textContent = `المحادثة كلها (${asks(detail.chatQuestions)})`;
+}
 function inspect() {
+  wholeButton();
   const o = INFO[node], step = currentStep(node), into = (a, b, left = "الدخل", right = "الناتج") => $("inspect").replaceChildren(el("div", "io", el("div", "", el("h3", "", left), ...a.filter(Boolean)), el("div", "", el("h3", "", right), ...b.filter(Boolean))));
   $("h-node").textContent = node === "ask" && mode === "one" ? "السؤال والجواب" : o.title;
   if (mode === "all") {
@@ -283,8 +290,33 @@ async function pick(p, show = true) {
   inspect();
 }
 function setFollow(v) { follow = v; $("follow").setAttribute("aria-pressed", v); }
-$("follow").onclick = () => { setFollow(!follow); if (follow && data?.recent[0]) { setMode("one"); pick(data.recent[0]); } };
+$("follow").onclick = () => { setFollow(!follow); if (follow && data?.recent[0]) { which = "recent"; thread = null; mark("which", which); setMode("one"); pick(data.recent[0]); } };
+const asks = v => v === 2 ? "سؤالان" : v > 10 ? `${n(v)} سؤالاً` : `${n(v)} أسئلة`;
+const answered = p => p.reason ? el("span", "red", REASONS[p.reason]) : el("span", "", p.cost ? usd(p.cost) : "مجاناً");
+function chatList() { // the chats of several questions, or the questions of the one opened, in order
+  const focus = document.activeElement?.dataset?.id, back = el("button", "small", "→ كل المحادثات"); back.type = "button"; back.onclick = () => { thread = null; runs(); };
+  if (thread) {
+    $("runs").replaceChildren(back, ...(thread.turns ? thread.turns.map((p, i) => {
+      const b = el("button", "turn", el("span", "ask", el("span", "no num", n(i + 1)), el("span", "", p.question)), p.answer ? el("span", "ai", p.answer) : null,
+        el("span", "saw", el("span", "tag", TYPES[p.type] || "لم يُفهم"), p.more ? el("span", "tag", "يطلب المزيد") : null, p.searched.length ? `بحث عن: ${p.searched.join("، ")}` : p.branch === "talk" ? "أجاب من المحادثة نفسها" : ""),
+        el("span", "m num", ...[stamp.format(new Date(p.at)), took(p.ms), p.model].filter(Boolean).map(t => el("span", "", t)), answered(p)));
+      b.type = "button"; b.dataset.id = p.id; b.setAttribute("aria-pressed", mode === "one" && run?.id === p.id); b.onclick = () => { setFollow(false); setMode("one"); node = "ask"; pick(p); }; return b;
+    }) : [el("p", "muted small", thread.failed ? "تعذّر تحميل المحادثة، أو حذفها صاحبها." : "جارٍ التحميل…")]));
+  } else $("runs").replaceChildren(...(!chats ? [el("p", "muted small", "جارٍ التحميل…")] : chats.length ? chats.map(c => {
+    const b = el("button", "", el("span", "q", c.first), el("span", "m num", el("span", "", stamp.format(new Date(c.at))), el("span", "", asks(c.questions)), c.problems ? el("span", "red", `${n(c.problems)} بلا جواب`) : "")); b.type = "button"; b.dataset.id = c.id; b.onclick = () => openChat(c.id); return b;
+  }) : [el("p", "muted small", "لا توجد محادثة من سؤالين فأكثر في هذه المدة.")]));
+  if (focus) $("runs").querySelector(`[data-id="${focus}"]`)?.focus({ preventScroll: true });
+}
+async function loadChats() { try { chats = await get(`/admin/chat/chats?span=${span}`); } catch (e) { console.error(e); chats ??= []; } if (which === "chats" && !thread) runs(); }
+async function openChat(id, at) { // `at`: the question to keep selected, else the first
+  which = "chats"; mark("which", "chats"); setFollow(false); setMode("one"); thread = { id }; runs(); $("runs").scrollTop = 0;
+  try { const turns = await get(`/admin/chat/chats/${id}`); if (thread?.id !== id) return; thread.turns = turns; node = "ask"; pick(turns.find(t => t.id === at) || turns[0]); $("runs").querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" }); }
+  catch (e) { console.error(e); if (thread?.id === id) { thread.failed = true; runs(); } }
+}
+$("whole").onclick = () => { if (detail?.chat) openChat(detail.chat, detail.id); };
 function runs() {
+  wholeButton();
+  if (which === "chats") return chatList();
   const focus = document.activeElement?.dataset?.id, items = data[which];
   $("runs").replaceChildren(...(items.length ? items.map(p => {
     const b = el("button", "", el("span", "q" + (p.question ? "" : " muted"), p.question || "محادثة حذفها صاحبها"), el("span", "m num", stamp.format(new Date(p.at)), el("span", "", INFO[p.branch].title), took(p.ms), p.reason ? el("span", "red", REASONS[p.reason]) : el("span", "", p.cost ? usd(p.cost) : "مجاناً")));
@@ -297,7 +329,7 @@ function draw() { if (!data) return; graph(); runs(); inspect(); }
 const mark = (id, v) => { for (const x of $(id).children) x.setAttribute("aria-pressed", x.dataset.v === v); };
 function setMode(v) { mode = v; mark("mode", v); $("play").hidden = v !== "one"; if (v === "all") { timers.forEach(clearTimeout); playing = null; } }
 const choose = (id, set) => $(id).onclick = e => { const b = e.target.closest("button"); if (!b) return; mark(id, b.dataset.v); set(b.dataset.v); };
-choose("mode", v => { setMode(v); if (v === "all") setFollow(false); draw(); }); choose("span", v => { span = v; load(); }); choose("which", v => { which = v; runs(); });
+choose("mode", v => { setMode(v); if (v === "all") setFollow(false); draw(); }); choose("span", v => { span = v; chats = null; load(); }); choose("which", v => { which = v; thread = null; runs(); if (v === "chats") { setFollow(false); loadChats(); } });
 
 // ── loading ──
 async function get(path) { const r = await fetch(location.origin + path, { headers: { accept: "application/json" }, cache: "no-store" }); if (!r.ok) throw new Error(r.status); return r.json(); }
@@ -311,6 +343,7 @@ async function load() {
   try {
     const d = await get(`/admin/chat/data?span=${span}`); if (mine !== turn) return;
     data = d; loadedAt = Date.now(); failing = false;
+    if (which === "chats" && !thread) loadChats();
     const newest = d.recent[0];
     if (newest && (!run || (follow && mode === "one" && newest.id !== run.id))) pick(newest);
     else { runs(); if (playing == null) graph(); if (mode === "all" || !run) inspect(); }
