@@ -87,6 +87,73 @@ async def test_a_topic_is_looked_for_in_titles_and_in_the_books_pages(library):
     assert await found(library, titles=["كتاب"]) == [] and await found(library) == []
 
 
+@pytest.fixture(autouse=True)
+def fresh_titles():
+    book_finder._titles = (0.0, [])
+    yield
+    book_finder._titles = (0.0, [])
+
+
+async def test_a_title_wrong_by_one_letter(library):
+    wanted = Wanted(titles=["زقزفة العصافير"])
+    assert [int(b["workId"]) - 7_700_000 for b in await find(library, wanted)][:2] == [1, 2]
+    assert wanted.closest
+    wanted = Wanted(titles=["زقزقة العصافير"])
+    assert await find(library, wanted) and not wanted.closest
+    assert await found(library, titles=["زقنقت الغصاقير"]) == []  # two letters: another title
+
+
+async def test_a_longer_title_than_the_librarys(library):
+    wanted = Wanted(titles=["زقزقة العصافير والمذهب الطيوري"])
+    assert [int(b["workId"]) - 7_700_000 for b in await find(library, wanted)] == [1, 2]
+    assert wanted.closest
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [("مفاتح", "مفاتيح", True), ("مفاتيح", "مفاتح", True), ("كامل", "جامل", True), ("كتاب", "كتبا", True),
+     ("كامل", "جامع", False), ("عين", "عيب", False), ("الصبر", "البرص", False)],
+)  # fmt: skip
+def test_one_letter_off(a, b, same):
+    assert book_finder.one_letter_off(a, b) is same
+
+
+async def test_honorifics_are_not_words_of_a_title(library):
+    assert await found(library, titles=["زقزقة العصافير عليه السلام"]) == await found(
+        library, titles=["زقزقة العصافير (ع)"]
+    ) == [1, 2, 3]  # fmt: skip
+
+
+async def test_a_marjas_risala_is_his_book_of_rulings(library):
+    for n, title in enumerate(("منهاج الصالحين", "قاعدة لا تجربة")):
+        i = 7_700_050 + n
+        library.add(Work(id=i, title=title, title_norm=normalize(title), author_id=7_700_004,
+                         language_code="ar"))  # fmt: skip
+        await library.flush()
+        library.add(Book(id=i * 10, work_id=i, title=title, title_norm=normalize(title),
+                         author_id=7_700_004, language_code="ar", is_published=True))  # fmt: skip
+    await library.flush()
+    assert await found(library, titles=["الرسالة العملية"], authors=["السيد المختبري"]) == [50]
+
+
+async def test_a_part_of_al_kafi_is_al_kulaynis_book(library):
+    library.add(Author(id=7_700_060, name="الشيخ الكليني", name_norm=normalize("الشيخ الكليني")))
+    await library.flush()
+    rows = ((60, "الكافي", 7_700_060), (61, "شرح أصول الكافي", 7_700_004))
+    for n, title, author in rows:
+        i = 7_700_000 + n
+        library.add(Work(id=i, title=title, title_norm=normalize(title), author_id=author,
+                         language_code="ar"))  # fmt: skip
+        await library.flush()
+        library.add(Book(id=i * 10, work_id=i, title=title, title_norm=normalize(title),
+                         author_id=author, language_code="ar", is_published=True))  # fmt: skip
+    await library.flush()
+    assert await found(library, titles=["أصول الكافي"]) == [60, 61]
+    assert await found(library, titles=["أصول الكافي"], authors=["الكليني"]) == [60, 61]
+    assert await found(library, titles=["فروع الكافي"]) == [60]
+    assert await found(library, titles=["شرح أصول الكافي"]) == [61]
+
+
 # ── a cited page (app/services/book_pages.py) ──────────────────────────────────────────
 
 

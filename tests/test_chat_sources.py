@@ -165,3 +165,11 @@ async def test_asking_for_another_school_searches_everything(ask):
 async def test_an_unknown_kind_changes_nothing(ask):
     searched, _, rewrite = await ask(about="whatever")
     assert searched == [None] and "about" not in rewrite
+
+
+def test_a_second_search_that_finds_nothing_is_not_told_in_the_same_words():
+    asked = {"books": ["الصندوق"], "authors": ["فلان"]}
+    first = chat_service.no_books("كتاب الصندوق", asked)
+    assert "«الصندوق»، «فلان»" in first
+    again = chat_service.no_books("لفلان", asked, [("user", "كتاب الصندوق"), ("assistant", first)])
+    assert again.startswith("بحثت مرة أخرى") and "«فلان»" in again

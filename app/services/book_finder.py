@@ -10,6 +10,7 @@ a passage (bookId, sequence 1 = its first page), so the apps open it like any ot
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 
 from sqlalchemy import and_, case, func, or_, select
@@ -25,6 +26,24 @@ MAX_BOOKS = 15  # shown to the answer model, and sent to the app as sources
 PER_LIST = 15  # works taken from each search
 # Words in a wanted title that say nothing about which book it is.
 FILLER = {normalize(w) for w in ("كتاب", "كتب", "الكتاب", "في", "عن", "من", "و", "إلى")}
+# After a holy name, in the user's words or the catalogue's («( ع )»): never what tells books apart.
+HONORIFICS = re.compile(
+    r"(?<![ء-ي])(عليه(ما|م|ا)? السلا\w*|صلي الله عليه( و(علي )?[اآ]له)?( وسلم)?|رضي الله عن\w+"
+    r"|قدس سره|عجل الله( تعالي)? فرجه( الشريف)?|(ع|ص|عج|س|قده|ره))(?![ء-ي])"
+)
+# «رسالة السيستاني»: a marja's book of rulings, which is never called that on its cover.
+RISALA = {normalize(w) for w in ("رسالة", "الرسالة", "رسالته", "عملية", "العملية")}
+RISALA_TITLES = [
+    normalize(t)
+    for t in ("منهاج الصالحين", "منهج الصالحين", "المسائل المنتخبة", "توضيح المسائل",
+              "تحرير الوسيلة", "وسيلة النجاة", "هداية العباد", "الفتاوى الواضحة", "العروة الوثقى")
+]  # fmt: skip
+# «أصول الكافي»: a part of al-Kulayni's book, whose title is «الكافي» alone.
+KAFI = normalize("الكافي")
+KAFI_PARTS = {normalize(w) for w in ("أصول", "الأصول", "فروع", "الفروع", "روضة", "الروضة")}
+CLOSEST = 5  # works offered when no title is the one asked for
+KEEP_TITLES = 3600  # seconds
+_titles: tuple[float, list[tuple[int, list[str], bool]]] = (0.0, [])
 # Word boundaries, by the letters themselves: Postgres's own \m and \w know Arabic letters only
 # under some locales.
 START, END = "(?<![ء-ي0-9a-zA-Z])", "(?![ء-ي0-9a-zA-Z])"
@@ -37,10 +56,11 @@ class Wanted:
     topics: list[str] = field(default_factory=list)  # words or phrases a fitting title holds
     language: str | None = None  # "ar" or "fa"
     volume: int | None = None
+    closest: bool = False  # set by the search: no such title, these only resemble it
 
 
 def _words(name: str) -> list[str]:
-    words = re.sub(r"[^\w\s]", " ", core(name)).split()
+    words = HONORIFICS.sub(" ", re.sub(r"[^\w\s]", " ", core(name))).split()
     return [w for w in words if w not in FILLER][:8]
 
 
@@ -140,6 +160,68 @@ async def _titled(session: AsyncSession, words: list[str], authors: list[str]) -
     return await _works(session, held, order)
 
 
+def _bare(word: str) -> str:
+    return word[2:] if word.startswith("ال") and len(word) > 4 else word
+
+
+def one_letter_off(a: str, b: str) -> bool:
+    """Whether one letter added, dropped or changed, or two neighbours swapped, turns a into b."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 4:
+        return False
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    x, y = a[i:], b[i:]
+    return x[1:] == y[1:] or x[1:] == y or x == y[1:] or (x[:2] == y[:2][::-1] and x[2:] == y[2:])
+
+
+async def _closest(session: AsyncSession, words: list[str]) -> list[int]:
+    """The works whose title is the one asked for but for a letter («مفاتح الجنان»), else those
+    whose whole title is at least half of it («أصول الفلسفة» for «... والمذهب الواقعي»)."""
+    global _titles
+    if not _titles[1] or time.monotonic() - _titles[0] > KEEP_TITLES:
+        rows = await session.execute(
+            select(Work.id, Work.title_norm, Work.language_code).where(Work.volume_count > 0)
+        )
+        _titles = (time.monotonic(), [(i, _title_words(t), lang == "ar") for i, t, lang in rows])
+    asked = [_bare(w) for w in words]
+    held = {w for _, title, _ in _titles[1] for w in title}
+    near = {w: [a for a in asked if one_letter_off(a, w)] for w in held}
+    scored = []
+    for work_id, title, arabic in _titles[1]:
+        found = {a for w in title for a in near[w]}
+        extra = sum(not near[w] for w in title)
+        if len(found) == len(asked) and (len(asked) > 1 or not extra):
+            scored.append((0, extra, not arabic, work_id))
+        elif not extra and len(found) > 1 and len(found) * 2 >= len(asked):
+            scored.append((1, len(asked) - len(found), not arabic, work_id))
+    best = min((s[0] for s in scored), default=0)
+    return [s[-1] for s in sorted(scored) if s[0] == best][:CLOSEST]
+
+
+def _title_words(title: str) -> list[str]:
+    title = re.sub(r"\(.*?\)", " ", title)  # «( فارسى )», «( مترجم : ... )»
+    return [_bare(w) for w in _words(title)]
+
+
+async def _risala(session: AsyncSession, author_ids: list[int]) -> list[int]:
+    """The books of rulings of a marja: «منهاج الصالحين», «المسائل المنتخبة»..."""
+    rank = case(*[(Work.title_norm.startswith(t), n) for n, t in enumerate(RISALA_TITLES)], else_=99)
+    arabic = case((Work.language_code == "ar", 0), else_=1)
+    return await _works(session, [Work.author_id.in_(author_ids), rank < 99], (arabic, rank), 6)
+
+
+async def _kafi(session: AsyncSession, words: list[str], in_language) -> list[int]:
+    """Al-Kulayni's «الكافي» when the title asked for is a part of it, else []."""
+    if KAFI not in words or not {w for w in words if w != KAFI} or set(words) - {KAFI} - KAFI_PARTS:
+        return []
+    author_ids = await _author_ids(session, ["الشيخ الكليني"])
+    theirs = [Work.title_norm.startswith(KAFI), Work.author_id.in_(author_ids)]
+    return await _works(session, theirs, (in_language, func.length(Work.title_norm)), 6)
+
+
 async def _find(session: AsyncSession, wanted: Wanted, passage_books: list[int]) -> list[int]:
     """Work ids, best first."""
     in_language = case((Work.language_code == (wanted.language or "ar"), 0), else_=1)
@@ -149,18 +231,28 @@ async def _find(session: AsyncSession, wanted: Wanted, passage_books: list[int])
     for title in wanted.titles:
         if not (words := _words(title)):
             continue
+        if author_ids and set(words) <= RISALA and (his := await _risala(session, author_ids)):
+            lists.append(his)
+            continue
         held = [_has_word(Work.title_norm, w) for w in words]
         order = (_title_rank(words), in_language, short)
         found = await _works(session, [*held, Work.author_id.in_(author_ids)], order) if author_ids else []
+        whole = await _kafi(session, words, in_language)
         # also without the author: the user may have named the wrong one
-        lists.append(list(dict.fromkeys([*found, *await _works(session, held, order)])))
-        if author_ids and not found:
+        lists.append(list(dict.fromkeys([*whole, *found, *await _works(session, held, order)])))
+        if author_ids and not (found or whole):
             # the author has no such title: his books nearest to it, before others' books
             near = case((or_(*held), 0), else_=1)
             theirs = await _works(
                 session, [Work.author_id.in_(author_ids)], (near, in_language, short), 6
             )
             lists.insert(0, theirs)
+
+    if not any(lists):
+        for title in wanted.titles:
+            if words := _words(title):
+                lists.append(await _closest(session, words))
+        wanted.closest = any(lists)
 
     # a title that was found settles it; otherwise the author's books and the topic's
     if not any(lists):

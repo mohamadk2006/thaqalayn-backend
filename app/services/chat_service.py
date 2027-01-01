@@ -134,7 +134,9 @@ First decide the "type" of the message:
   تخاطبني بالمؤنث؟", "لا تكلمني هكذا"): their words are then about you, never a topic to search. NOT when it needs
   anything new: another scholar's view, another ruling, more evidence, a new person or topic, or
   more detail than the answer held are "content".
-- "help": about this assistant, the app or the website: how to use it, its limits, a problem with
+- "help": a question whether you can help them find books, without saying which ("هل يمكنك مساعدتي في
+  البحث عن الكتب"), even right after a search that failed: reply that you can, and ask for the title,
+  the author or the topic. And anything about this assistant, the app or the website: how to use it, its limits, a problem with
   a downloaded file, notes, pictures, languages, advice or a complaint for those who made it.
 - "distress": the writer says THEY hate their life or existence, want to die or to hurt themselves
   ("أكره وجودي", "أريد أن أموت", "I want to end my life"). Not a question about such a subject
@@ -145,7 +147,8 @@ When unsure between the others, choose "content".
 In a conversation, a short message that wants MORE or OTHER than what you gave ("المزيد", "غيرها",
 "أكمل", "بس هذه؟", "هل يوجد غير هذه الكتب؟"), or complains that you found nothing or did not give what was asked ("لم تجد شيئاً!", "لم تعطني ما
 طلبت", "ليس هذا ما أريد"), even when it asks why, is the type of the question it goes on with ("book" when books were listed, else "content"), with
-"more": true. Write the searches for that question's topic again, in clearly different words.
+"more": true. A message that asks something else than the last one is not "more", even when the last
+search failed. Write the searches for that question's topic again, in clearly different words.
 Otherwise "more" is false.
 
 For "distress", write "reply" in the user's language: two or three warm sentences, no blame and no
@@ -172,6 +175,8 @@ For "book", "reply" is "", and the library's catalogue is searched with what you
 "keywords" empty):
 - "books": the titles the user names, without "كتاب" ("التوحيد", "بحار الأنوار"); corrected when
   misspelled or half remembered ("كتاب الخميني الحكومة" → "الحكومة الإسلامية").
+  A marja's book of rulings ("رسالة السيستاني", "الرسالة العملية للسيد الخوئي") is "الرسالة العملية",
+  with his name in "authors".
 - "authors": the authors the user names, by their usual name ("الشيخ الصدوق", "مرتضى مطهري").
 - "titleWords": when no title is named, up to 6 single words or two-word phrases that TITLES of
   fitting books hold, the best first (about death: "الموت", "المعاد", "البرزخ", "الآخرة"; a Shia
@@ -312,9 +317,29 @@ def _language(text: str) -> str:
     return "ar" if re.search(r"[ء-ي]", text) else "en"
 
 
-def no_books(question: str, rewrite: dict) -> str:
-    named = [*rewrite["books"], *rewrite["authors"]]
-    return NO_BOOKS[_language(question)].format(what=f" («{named[0]}»)" if named else "")
+STILL_NO_BOOKS = {
+    "ar": "بحثت مرة أخرى{what} ولم أجد شيئاً، فالأرجح أنه غير متوفر في المكتبة حالياً. يمكنك أن تذكر لي "
+    "موضوعه لأقترح كتباً قريبة منه.",
+    "fa": "دوباره جست‌وجو کردم{what} و چیزی نیافتم؛ به احتمال زیاد اکنون در کتابخانه موجود نیست. "
+    "موضوع آن را بگویید تا کتاب‌های نزدیک به آن را پیشنهاد کنم.",
+    "en": "I searched again{what} and found nothing, so the library most likely does not have it now. "
+    "Tell me its topic and I can suggest books close to it.",
+}
+CLOSEST_NOTE = (
+    "ملاحظة: لا يوجد في المكتبة كتاب عنوانه «{title}» بهذا اللفظ، وهذه أقرب العناوين إليه. إن كان أحدها هو "
+    "المقصود بوضوح (خطأ في حرف، أو عنوان أقصر للكتاب نفسه) فابدأ به مباشرة، وإلا فقل إنك لم تجد ما طلبه."
+)
+
+
+def no_books(question: str, rewrite: dict, history=None) -> str:
+    """Another text when the last answer said so already: the same one twice is no answer."""
+    named = [*rewrite["books"], *rewrite["authors"]][:2]
+    language = _language(question)
+    last = history[-1][1] if history else ""
+    said = any(last.startswith(text.split("{what}")[0]) for text in NO_BOOKS.values())
+    texts = STILL_NO_BOOKS if said else NO_BOOKS
+    what = " (" + "، ".join(f"«{n}»" for n in named) + ")" if named else ""
+    return texts[language].format(what=what)
 
 
 class ChatUnavailable(Exception):
@@ -1249,6 +1274,8 @@ async def _find_books(settings: Settings, question: str, rewrite: dict) -> list[
     )
     async with get_sessionmaker()() as session:
         books = await book_finder.find(session, wanted)
+    if wanted.closest:
+        rewrite["closest"] = True
     if len(books) >= FEW_BOOKS or wanted.titles or wanted.authors:
         return books
     # few titles name the topic: also the books whose pages speak of it
@@ -1351,11 +1378,13 @@ async def _ask(
                 others = chat_followup.leave_out(shown, books)
                 note = chat_followup.more_note(queries) if others else chat_followup.NO_MORE_BOOKS_NOTE
                 books = others or books
+            elif result.rewrite.get("closest"):
+                note = CLOSEST_NOTE.format(title=result.rewrite["books"][0])
             result.sources = books
             await _write_answer(settings, question, result, say, emit, history, note)
             return
         say("search", "done", candidates=0, byWords=0)
-        _reply(result, no_books(question, result.rewrite), say, emit)
+        _reply(result, no_books(question, result.rewrite, history), say, emit)
         return
     cited: list[dict] = []  # the page the user cited, and those around it
     page_note = ""
