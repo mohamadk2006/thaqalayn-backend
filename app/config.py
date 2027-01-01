@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     apns_team_id: str = ""
     apns_bundle_id: str = ""
     apns_key: str = ""
+    # Only when Apple gave a key for one environment: the key for devices of builds run from
+    # Xcode ("sandbox"). Used when both are set; otherwise APNS_KEY serves every device.
+    apns_sandbox_key_id: str = ""
+    apns_sandbox_key: str = ""
     push_worker: bool = True  # the background loop that sends and watches the catalog
     push_digest_hour: int = 10  # local hour of the daily new-books digest
 

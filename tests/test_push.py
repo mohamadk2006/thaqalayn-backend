@@ -405,10 +405,195 @@ async def test_a_send_that_never_answers_is_retried(monkeypatch):
 
     sender = push_service.APNs(Settings(), client=Silent())
     monkeypatch.setattr(push_service, "SEND_TIMEOUT", 0.05)
-    monkeypatch.setattr(sender, "jwt", lambda: "token")
+    monkeypatch.setattr(sender, "jwt", lambda key: "token")
     device = SimpleNamespace(environment="production", token="ab" * 32)
     note = push_service.Notification("t", "b", {}, None, "chat_answer")
     assert await sender.send(device, note) == push_service.Outcome("retry", "timeout")
+
+
+# ── two keys, and a key Apple refuses ───────────────────────────────────────────────
+
+SANDBOX_KEY = ec.generate_private_key(ec.SECP256R1())
+SANDBOX_PEM = SANDBOX_KEY.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.PKCS8,
+    serialization.NoEncryption(),
+).decode()
+BOTH = SETTINGS.model_copy(
+    update={"apns_sandbox_key_id": "SANDBOX789", "apns_sandbox_key": SANDBOX_PEM}
+)
+NOTE = push_service.Notification("t", "b")
+
+
+def _kid(request: httpx.Request) -> str:
+    header = request.headers["authorization"].removeprefix("bearer ").split(".")[0]
+    return json.loads(base64.urlsafe_b64decode(header + "=" * (-len(header) % 4)))["kid"]
+
+
+def _sender(settings, answer=lambda request: httpx.Response(200)):
+    """An APNs whose requests are noted as (host, key id)."""
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, _kid(request)))
+        return answer(request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return push_service.APNs(settings, client), seen
+
+
+PRODUCTION_HOST, SANDBOX_HOST = "api.push.apple.com", "api.sandbox.push.apple.com"
+
+
+async def test_sandbox_devices_use_their_own_key_and_production_ones_never():
+    sender, seen = _sender(BOTH)
+    for environment in ("production", "sandbox", "production", "other"):
+        assert (await sender.send(device(environment=environment), NOTE)).status == "ok"
+    assert seen == [
+        (PRODUCTION_HOST, "KEY1234567"),
+        (SANDBOX_HOST, "SANDBOX789"),
+        (PRODUCTION_HOST, "KEY1234567"),
+        (PRODUCTION_HOST, "KEY1234567"),
+    ]
+    header, claims, signature = sender.jwt(sender.sandbox_key).split(".")
+    raw = base64.urlsafe_b64decode(signature + "==")
+    der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+    SANDBOX_KEY.public_key().verify(der, f"{header}.{claims}".encode(), ec.ECDSA(hashes.SHA256()))
+
+
+@pytest.mark.parametrize("missing", ["apns_sandbox_key_id", "apns_sandbox_key"])
+async def test_without_both_sandbox_settings_one_key_serves_all_as_before(missing):
+    sender, seen = _sender(BOTH.model_copy(update={missing: " "}))
+    await sender.send(device(environment="sandbox"), NOTE)
+    await sender.send(device(), NOTE)
+    assert seen == [(SANDBOX_HOST, "KEY1234567"), (PRODUCTION_HOST, "KEY1234567")]
+
+
+def test_a_sandbox_key_alone_is_not_enough():
+    alone = Settings(
+        apns_team_id="t", apns_bundle_id="b", apns_sandbox_key_id="k", apns_sandbox_key=SANDBOX_PEM
+    )
+    assert not push_service.APNs(alone).configured
+
+
+async def test_an_expired_token_renews_only_its_own_key():
+    def answer(request):
+        expired = request.url.host == SANDBOX_HOST
+        return httpx.Response(403, json={"reason": "ExpiredProviderToken"}) if expired else (
+            httpx.Response(200)
+        )  # fmt: skip
+
+    sender, _ = _sender(BOTH, answer)
+    await sender.send(device(), NOTE)
+    kept = sender.key.token
+    assert (await sender.send(device(environment="sandbox"), NOTE)).status == "retry"
+    assert sender.sandbox_key.token is None and sender.key.token is kept
+
+
+@pytest.fixture
+async def push_health():
+    """The line the watchdog reads, as (failures, last_error), or None."""
+
+    async def line():
+        async with get_sessionmaker()() as s:
+            row = (
+                await s.execute(
+                    text("SELECT failures, last_error FROM store_health WHERE name = :n"),
+                    {"n": push_service.HEALTH},
+                )
+            ).first()
+            return row and tuple(row)
+
+    async def clear():
+        async with get_sessionmaker()() as s:
+            await s.execute(
+                text("DELETE FROM store_health WHERE name = :n"), {"n": push_service.HEALTH}
+            )
+            await s.commit()
+
+    await clear()
+    yield line
+    await clear()
+
+
+async def _phone(user, device_id, token, environment):
+    async with get_sessionmaker()() as s:
+        await push_service.register_device(s, user, device_id, token, environment=environment)
+        await login(s, user, device_id)
+
+
+async def _disabled(user):
+    async with get_sessionmaker()() as s:
+        return await s.scalar(
+            text(
+                "SELECT count(*) FROM push_devices WHERE user_id = :u AND disabled_at IS NOT NULL"
+            ),
+            {"u": user},
+        )
+
+
+@pytest.mark.parametrize("broken", ["refused", "unreadable"])
+@pytest.mark.parametrize("bad", ["sandbox", "production"])
+async def test_a_bad_key_does_not_stop_or_disable_the_devices_of_the_other(
+    users, push_health, bad, broken
+):
+    a, _ = users
+    await _phone(a, "dev-1", TOKEN_A, "sandbox")
+    await _phone(a, "dev-2", TOKEN_B, "production")
+    bad_host = SANDBOX_HOST if bad == "sandbox" else PRODUCTION_HOST
+    settings = BOTH
+    if broken == "unreadable":
+        field = "apns_sandbox_key" if bad == "sandbox" else "apns_key"
+        settings = BOTH.model_copy(update={field: "not a key"})
+
+    def answer(request):
+        if broken == "refused" and request.url.host == bad_host:
+            return httpx.Response(403, json={"reason": "BadEnvironmentKeyInToken"})
+        return httpx.Response(200)
+
+    sender, seen = _sender(settings, answer)
+    await _queue(a, "two")
+    await push_service.run_once(get_sessionmaker(), sender)
+    good_host = PRODUCTION_HOST if bad == "sandbox" else SANDBOX_HOST
+    assert good_host in [host for host, _ in seen]
+    assert (await _row("two"))[0] == "sent" and await _disabled(a) == 0
+    # only the production key is watched: a developer's phone alerts nobody
+    assert (await push_health())[0] == (0 if bad == "sandbox" else 1)
+
+
+@pytest.mark.parametrize("reason", [r for r in push_service.KEY_REFUSED if r != "UnreadableKey"])
+async def test_a_refused_production_key_is_counted_until_one_is_delivered(
+    users, push_health, reason
+):
+    a, _ = users
+    await _phone(a, "dev-1", TOKEN_A, "production")
+    answers = [httpx.Response(403, json={"reason": reason}) for _ in range(3)]
+    sender, _ = _sender(SETTINGS, lambda _: answers.pop(0) if answers else httpx.Response(200))
+    for n in range(3):
+        await _queue(a, f"refused-{n}")
+        await push_service.run_once(get_sessionmaker(), sender)
+    failures, why = await push_health()
+    assert failures == 3 and reason in why and TOKEN_A not in why and await _disabled(a) == 0
+    await _queue(a, "fine")
+    await push_service.run_once(get_sessionmaker(), sender)
+    assert (await push_health())[0] == 0
+
+
+async def test_other_errors_and_sandbox_refusals_are_not_counted(users, push_health):
+    a, b = users
+    await _phone(a, "dev-1", TOKEN_A, "production")
+    await _phone(b, "dev-2", TOKEN_B, "sandbox")
+
+    def answer(request):
+        if request.url.host == SANDBOX_HOST:
+            return httpx.Response(403, json={"reason": "BadEnvironmentKeyInToken"})
+        return httpx.Response(503, json={"reason": "ServiceUnavailable"})
+
+    sender, _ = _sender(SETTINGS, answer)
+    await _queue(a, "busy")
+    await _queue(b, "xcode")
+    await push_service.run_once(get_sessionmaker(), sender)
+    assert (await _row("xcode"))[0] == "failed" and await push_health() is None
 
 
 async def test_without_an_apns_key_the_queue_is_marked_skipped(users):

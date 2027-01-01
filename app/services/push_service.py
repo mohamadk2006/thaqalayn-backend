@@ -26,6 +26,7 @@ import zoneinfo
 from dataclasses import dataclass, field
 
 import httpx
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
@@ -43,6 +44,7 @@ from app.models.push import (
     PushPreference,
     PushUserBook,
 )
+from app.services.store import health
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +64,15 @@ LEASE = dt.timedelta(minutes=10)  # a claimed row waits this long before another
 STALE = dt.timedelta(days=1)  # Apple drops a push after a day too (apns-expiration)
 SEND_TIMEOUT = 20  # seconds for one request to Apple, whatever httpx's own timeout does
 KEEP_DAYS = 7  # sent and skipped rows of the queue
+# Apple refuses our key, not the device: no iPhone gets anything until the key is put right
+KEY_REFUSED = (
+    "InvalidProviderToken",
+    "BadEnvironmentKeyInToken",
+    "ExpiredProviderToken",
+    "TopicDisallowed",
+    "UnreadableKey",  # ours: the text in the settings is not a key
+)
+HEALTH = "apns-notifications"  # its line in store_health, read by the server's watchdog
 
 # ── what a notification says ────────────────────────────────────────────────────────
 
@@ -121,34 +132,50 @@ def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
+class _Key:
+    """A .p8 key and the provider token made with it."""
+
+    def __init__(self, key_id: str, pem: str):
+        self.id = key_id.strip()
+        self.pem = pem.replace("\\n", "\n").strip()
+        self.token: tuple[float, str] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.id and self.pem)
+
+
 class APNs:
-    """Apple's HTTP/2 provider API with token-based authentication (a .p8 key)."""
+    """Apple's HTTP/2 provider API with token-based authentication (a .p8 key). Devices of builds
+    run from Xcode can have a key of their own; the two share nothing but the connection."""
 
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None):
-        self.key_id = settings.apns_key_id.strip()
+        self.key = _Key(settings.apns_key_id, settings.apns_key)
+        self.sandbox_key = _Key(settings.apns_sandbox_key_id, settings.apns_sandbox_key)
         self.team_id = settings.apns_team_id.strip()
         self.topic = settings.apns_bundle_id.strip()
-        self.pem = settings.apns_key.replace("\\n", "\n").strip()
         self._client = client
-        self._jwt: tuple[float, str] | None = None
 
     @property
     def configured(self) -> bool:
-        return bool(self.key_id and self.team_id and self.topic and self.pem)
+        return bool(self.key and self.team_id and self.topic)
 
-    def jwt(self, now: float | None = None) -> str:
+    def key_for(self, environment: str) -> _Key:
+        return self.sandbox_key if environment == "sandbox" and self.sandbox_key else self.key
+
+    def jwt(self, key: _Key | None = None, now: float | None = None) -> str:
         """The provider token: ES256 over {iss: team, iat}, reused for 40 minutes (Apple wants
         it renewed within the hour, and not more often than every 20 minutes)."""
+        key = key or self.key
         now = time.time() if now is None else now
-        if self._jwt and now - self._jwt[0] < 40 * 60:
-            return self._jwt[1]
-        header = _b64(json.dumps({"alg": "ES256", "kid": self.key_id}).encode())
+        if key.token and now - key.token[0] < 40 * 60:
+            return key.token[1]
+        header = _b64(json.dumps({"alg": "ES256", "kid": key.id}).encode())
         claims = _b64(json.dumps({"iss": self.team_id, "iat": int(now)}).encode())
-        key = serialization.load_pem_private_key(self.pem.encode(), password=None)
-        der = key.sign(f"{header}.{claims}".encode(), ec.ECDSA(hashes.SHA256()))
+        private = serialization.load_pem_private_key(key.pem.encode(), password=None)
+        der = private.sign(f"{header}.{claims}".encode(), ec.ECDSA(hashes.SHA256()))
         r, s = decode_dss_signature(der)
         token = f"{header}.{claims}.{_b64(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
-        self._jwt = (now, token)
+        key.token = (now, token)
         return token
 
     def client(self) -> httpx.AsyncClient:
@@ -170,8 +197,13 @@ class APNs:
 
     async def send(self, device: PushDevice, note: Notification) -> Outcome:
         url = f"{HOSTS.get(device.environment, HOSTS['production'])}/3/device/{device.token}"
+        key = self.key_for(device.environment)
+        try:
+            token = self.jwt(key)
+        except (ValueError, TypeError, AttributeError, UnsupportedAlgorithm):
+            return Outcome("failed", "UnreadableKey")  # the devices of the other key still get it
         headers = {
-            "authorization": f"bearer {self.jwt()}",
+            "authorization": f"bearer {token}",
             "apns-topic": self.topic,
             "apns-push-type": "alert",
             "apns-priority": "5" if note.kind in ("book_updates", "new_books") else "10",
@@ -201,7 +233,7 @@ class APNs:
         ):
             return Outcome("dead", reason or str(r.status_code))
         if r.status_code == 403 and reason == "ExpiredProviderToken":
-            self._jwt = None
+            key.token = None
             return Outcome("retry", reason)
         if r.status_code == 429 or r.status_code >= 500:
             return Outcome("retry", reason or str(r.status_code))
@@ -514,6 +546,7 @@ async def _deliver(session: AsyncSession, sender: APNs, row: PushOutbox) -> None
             device.last_ok_at = now
         elif outcome.status == "dead":
             device.disabled_at = now
+    live = [o for d, o in zip(devices, outcomes, strict=True) if d.environment != "sandbox"]
     statuses = {o.status for o in outcomes}
     row.attempts += 1
     if "ok" in statuses:
@@ -527,6 +560,10 @@ async def _deliver(session: AsyncSession, sender: APNs, row: PushOutbox) -> None
         row.status = "failed"
         row.error = next((o.reason for o in outcomes if o.reason), "failed")
     await session.commit()
+    if any(o.status == "ok" for o in live):
+        await health.worked(HEALTH)
+    elif refused := next((o.reason for o in live if o.reason in KEY_REFUSED), None):
+        await health.failed(HEALTH, f"Apple refuses the key of the iPhone notifications: {refused}")
 
 
 async def cleanup(session: AsyncSession) -> None:

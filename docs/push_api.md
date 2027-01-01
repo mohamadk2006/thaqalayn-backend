@@ -49,11 +49,23 @@ catalog's book ids as numbers. A book update is told to the users who have the b
 
 ## Server settings (Coolify)
 `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`, `APNS_KEY` (the text of the `.p8` file). With any of them
-empty, queued notifications are marked skipped. `PUSH_WORKER=false` switches the background loop off;
+empty, queued notifications are marked skipped.
+
+An Apple key can be made for one environment only. `APNS_KEY` must then be the **production** one (or one for
+both), and builds run from Xcode (`environment: "sandbox"`) need a second key: `APNS_SANDBOX_KEY_ID` and
+`APNS_SANDBOX_KEY`, optional. They are used for sandbox devices when both are set; otherwise every device uses
+`APNS_KEY`. Production devices never use the sandbox key, and a fault of one key does not touch the devices
+of the other.
+
+`PUSH_WORKER=false` switches the background loop off;
 `PUSH_DIGEST_HOUR` (default 10) is the local hour of the digest.
 
 ## How it works
 Notifications are queued in `push_outbox`; a background loop sends them every 5 seconds, retries with a
 back-off (1, 5, 30 minutes, 4 tries), and disables a token Apple reports dead (410, `BadDeviceToken`).
+When Apple refuses the key itself (`InvalidProviderToken`, `BadEnvironmentKeyInToken`, `ExpiredProviderToken`,
+`TopicDisallowed`, or a key that cannot be read) no device is disabled; refusals in a row for production devices
+are counted in `store_health` (`apns-notifications`, back to 0 at the next delivery), and at 3 the server's
+watchdog sends the owner an alert.
 Every 10 minutes it compares the published books with the versions it announced (the first run only records
 them: nobody is told about the whole library). Tokens are never logged.

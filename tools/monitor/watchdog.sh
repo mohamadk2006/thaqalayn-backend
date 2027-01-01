@@ -200,9 +200,14 @@ fi
 # (app/services/store/health.py). Alerts at 3: notifications refused or never received, or the
 # stores' own servers or our keys not working. An old failure (3 hours; notifications 26) is let go,
 # as with few buyers nothing may come to clear it. No table yet, or nothing sold: nothing to judge.
+# The same table tells when Apple refuses the key of the iPhone notifications (app/services/
+# push_service.py): one message, no reminders, as nobody gets a notification until it is put right.
 while read -r name failures why; do
   [ -n "$name" ] || continue
-  if [ "$failures" -ge 3 ]; then
+  if [ "$name" = apns-notifications ]; then
+    [ "$failures" -ge 3 ] && ok=0 || ok=1
+    REMIND_EVERY=999999999 record iphone-notifications "$ok" "$why. Check APNS_KEY and APNS_KEY_ID in Coolify" 1 FAILING
+  elif [ "$failures" -ge 3 ]; then
     record "store-$name" 0 "$failures failures in a row, the last: $why" 1 FAILING
   else
     record "store-$name" 1 "" 1
