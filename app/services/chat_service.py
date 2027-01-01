@@ -37,7 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.models.chat import ChatRequest
+from app.models.chat import ChatPrompt, ChatRequest
 from app.services import chat_backup, chat_followup
 from app.services.chat_scope import Scope
 
@@ -325,6 +325,9 @@ class ChatResult:
     words: dict = field(default_factory=dict)
     # The rerank step: {"model", "status", "ms", "candidates", "best", "usage"}.
     rerank: dict = field(default_factory=dict)
+    # What the models were sent, word for word: {"understand": {"system", "user", "result"},
+    # "answer": {"system", "user"}}. Kept a few days, apart from the log (ChatPrompt).
+    prompts: dict = field(default_factory=dict)
 
 
 def _post(url: str, body: dict, headers: dict, timeout: float) -> tuple[int, dict | str]:
@@ -525,12 +528,12 @@ def _rewrite(
     models = [settings.gemini_rewrite_model, *settings.gemini_rewrite_fallback_models.split(",")]
     if chat_backup.on(settings):
         models.append(settings.chat_backup_model)
-    tried = []
+    tried, system = [], REWRITE_PROMPT + facts
     for model in dict.fromkeys(m.strip() for m in models if m.strip()):
         out, info = _json_call(
             settings,
             model,
-            REWRITE_PROMPT + facts,
+            system,
             message,
             600,
             REWRITE_TIMEOUT,
@@ -546,6 +549,7 @@ def _rewrite(
         if info["status"] not in (429, 500, 503) and not chat_backup.on(settings):
             break
     info["attempts"] = tried
+    info["sent"] = {"system": system, "user": message, "result": out and dict(out)}
     if out is None:
         return [], [], {}, info
     queries, keywords = _strings(out.get("queries"), 3), _strings(out.get("keywords"), 3)
@@ -944,6 +948,17 @@ def _answer_request(
     }
 
 
+def _request_to(
+    settings: Settings, model: str, question, passages, history=None, note="", talk: bool = False
+) -> dict:
+    """_answer_request as this model is sent it: the paid backup is asked for more detail."""
+    request = _answer_request(question, passages, history, note, talk)
+    books = bool(passages) and passages[0].get("kind") == "book"
+    if chat_backup.is_backup(settings, model) and not talk and not books:
+        request["contents"][0]["parts"][0]["text"] += f"\n\n{chat_backup.DETAIL}"
+    return request
+
+
 class StreamError(Exception):
     def __init__(self, status: int, body: str):
         super().__init__(f"{status}: {body[:200]}")
@@ -1054,9 +1069,8 @@ def _backup(
     talk: bool = False,
 ) -> tuple[int, dict | str]:
     """Like _gemini, from the paid backup model."""
-    request = _answer_request(question, passages, history, note, talk)
-    if not talk and passages[0].get("kind") != "book":
-        request["contents"][0]["parts"][0]["text"] += f"\n\n{chat_backup.DETAIL}"
+    model = settings.chat_backup_model
+    request = _request_to(settings, model, question, passages, history, note, talk)
     if not on_text:
         return chat_backup.ask(_post, settings, request, settings.gemini_attempt_timeout)
     try:
@@ -1105,6 +1119,11 @@ def _generate(
             break
     result.timings["llmMs"] = round((time.monotonic() - llm_start) * 1000)
     result.model = model
+    sent = _request_to(settings, model, question, passages, history, note, talk)
+    result.prompts["answer"] = {
+        "system": sent["systemInstruction"]["parts"][0]["text"],
+        "user": sent["contents"][0]["parts"][0]["text"],
+    }
     if status != 200 or not isinstance(body, dict):  # every model was busy or failed
         busy = any(a["status"] in (429, 503) for a in result.attempts)
         result.status = "rate_limited" if busy else "error"
@@ -1252,6 +1271,8 @@ async def _ask(
         queries, keywords, named, result.rewrite = await asyncio.to_thread(
             _rewrite, settings, question, history, await library_facts()
         )
+        if sent := result.rewrite.pop("sent", None):
+            result.prompts["understand"] = sent
         timings["rewriteMs"] = result.rewrite["ms"]
         if about:
             # the question is inside one book whatever else it names
@@ -1621,4 +1642,12 @@ async def log_request(
     )
     session.add(row)
     await session.commit()
-    return row.id
+    log_id = row.id
+    if result.prompts:
+        try:
+            session.add(ChatPrompt(request_id=log_id, prompts=result.prompts))
+            await session.commit()
+        except Exception:  # noqa: BLE001 -- only for looking at later: the answer goes on
+            await session.rollback()
+            logging.getLogger(__name__).warning("prompts not kept", exc_info=True)
+    return log_id

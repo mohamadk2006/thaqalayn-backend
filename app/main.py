@@ -21,6 +21,7 @@ from app.api import (
     account,
     admin,
     admin_announcements,
+    admin_chat,
     admin_plans,
     admin_stats,
     announcements,
@@ -204,6 +205,7 @@ def create_app() -> FastAPI:
     errors.register(app)
     app.include_router(admin.router)
     app.include_router(admin_stats.router)
+    app.include_router(admin_chat.router)
     app.include_router(admin_announcements.router)
     app.include_router(admin_plans.router)
     return app

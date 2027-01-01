@@ -123,6 +123,17 @@ def extra(c: Counts, settings: Settings) -> int:
     return max(0, min(settings.chat_plus_extra, unused))
 
 
+def for_everyone(c: Counts, settings: Settings, backup: bool) -> int:
+    """The free users' questions a day, all together; 0 = no limit."""
+    everyone = settings.chat_global_daily_limit
+    if not everyone:
+        return 0
+    if backup:  # past the free quota, the backup answers
+        everyone += settings.chat_backup_daily_limit
+    # the last questions of a busy day are kept for those who pay
+    return max(1, everyone - min(settings.chat_plus_reserve, 10 * c.plus_users))
+
+
 def decide(
     c: Counts, settings: Settings, now: dt.datetime, busy: bool, explain: bool = False
 ) -> Verdict:
@@ -140,12 +151,7 @@ def decide(
         "backup": backup, "extra": more,
     }  # fmt: skip
     # those who pay are never stopped by how much the others asked
-    everyone = 0 if c.plus_until else settings.chat_global_daily_limit
-    if everyone and backup:  # past the free quota, the backup answers
-        everyone += settings.chat_backup_daily_limit
-    if everyone:
-        # the last questions of a busy day are kept for those who pay
-        everyone = max(1, everyone - min(settings.chat_plus_reserve, 10 * c.plus_users))
+    everyone = 0 if c.plus_until else for_everyone(c, settings, backup)
     if everyone and c.everyone >= everyone:
         return Verdict("service_limit", retry_after=wait_day, **base)
     if daily and used >= daily:

@@ -11,7 +11,7 @@ from app.models.account import (
     VerifyCall,
 )
 from app.models.announcement import Announcement
-from app.models.chat import ChatConversation, ChatMessage, ChatRequest
+from app.models.chat import ChatConversation, ChatMessage, ChatPrompt, ChatRequest
 from app.models.plan import PlanGrant
 from app.models.push import PushBookVersion, PushDevice, PushOutbox, PushPreference, PushUserBook
 from app.models.stats import (
@@ -50,6 +50,7 @@ __all__ = [
     "Announcement",
     "ChatConversation",
     "ChatMessage",
+    "ChatPrompt",
     "ChatRequest",
     "PlanGrant",
     "PushBookVersion",

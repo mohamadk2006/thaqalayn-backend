@@ -98,6 +98,24 @@ class ChatRequest(Base):
     )
 
 
+class ChatPrompt(Base):
+    """What the models were sent for one request, word for word, for the admin page /admin/chat.
+    Kept KEEP_PROMPTS_DAYS (app/services/chat_history.py): each holds whole pages of books."""
+
+    __tablename__ = "chat_prompts"
+
+    request_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("chat_requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # {"understand": {"system", "user", "result"}, "answer": {"system", "user"}}
+    prompts: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+    __table_args__ = (Index("ix_chat_prompts_created", "created_at"),)
+
+
 class ChatConversation(Base):
     """One chat of a user: a list of questions and answers the model sees again as context.
     Deleting hides it at once (deleted_at); a daily cleanup removes it for good."""

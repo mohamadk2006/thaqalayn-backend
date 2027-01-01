@@ -16,10 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import ApiError
 from app.config import Settings
-from app.models.chat import ChatConversation, ChatMessage, ChatRequest
+from app.models.chat import ChatConversation, ChatMessage, ChatPrompt, ChatRequest
 from app.services.chat_followup import Shown
 
 TITLE_CHARS = 60
+KEEP_PROMPTS_DAYS = 7  # what the models were sent, whole pages of books
 KEEP_DELETED_DAYS = 30
 SHOWN_ANSWERS = 3  # earlier answers whose sources a follow-up may use
 
@@ -180,7 +181,19 @@ async def delete(session: AsyncSession, user_id: uuid.UUID, conversation_id: uui
 async def purge(session: AsyncSession) -> None:
     """Chats deleted more than KEEP_DELETED_DAYS ago are removed, and the text of their
     questions blanked in the chat log (the tokens and timings stay for analysis). The text of
-    requests that failed (no answer, so no chat holds them) is blanked after the same time."""
+    requests that failed (no answer, so no chat holds them) is blanked after the same time.
+    What the models were sent is kept for a few days only, and not for a deleted chat."""
+    deleted = select(ChatRequest.id).where(
+        ChatRequest.conversation_id.in_(
+            select(ChatConversation.id).where(ChatConversation.deleted_at.is_not(None))
+        )
+    )
+    await session.execute(
+        ChatPrompt.__table__.delete().where(
+            (ChatPrompt.created_at < now() - dt.timedelta(days=KEEP_PROMPTS_DAYS))
+            | ChatPrompt.request_id.in_(deleted)
+        )
+    )
     old = select(ChatConversation.id).where(
         ChatConversation.deleted_at < now() - dt.timedelta(days=KEEP_DELETED_DAYS)
     )
