@@ -1431,6 +1431,33 @@ async def test_a_living_marjas_ruling_ends_with_check_his_website(
     assert (r.json().get("answer") == answer) if added else not answer
 
 
+@pytest.mark.parametrize("about, told", [("ruling", True), ("hadith", False)])
+async def test_a_named_scholars_ruling_is_not_guessed(
+    rewriting, logged, monkeypatch, about, told
+):
+    from app.services import chat_scope, scholars
+
+    async def resolve(session, authors, books):
+        known = scholars.meant("السيستاني")
+        return chat_scope.Scope([11], [5], authors=[known[0].name], meant={"السيستاني": known})
+
+    hits = [{**PASSAGE, "sequence": n, "text": f"مقطع {n}"} for n in (1, 2, 3)]
+    base, _ = fake_post(hits=hits, rewrite=rewrite_reply(authors=["السيستاني"], about=about))
+    sent = []
+
+    def post(url, body, headers, timeout):
+        system = (body.get("systemInstruction") or {}).get("parts", [{}])[0].get("text", "")
+        if system and not system.startswith("You prepare searches"):
+            sent.append(body["contents"][0]["parts"][0]["text"])
+        return base(url, body, headers, timeout)
+
+    monkeypatch.setattr(chat_scope, "resolve", resolve)
+    monkeypatch.setattr(chat_service, "_post", post)
+    await _ask(rewriting, "ما حكم التدخين عند السيستاني؟")
+    assert (chat_service.HIS_RULING_NOTE in sent[0]) is told
+    assert sent[0].endswith(chat_service.HIS_RULING_REMINDER) is told  # the last thing read
+
+
 # ── plans: an open page explained, a question inside one book ───────────────────────────
 
 

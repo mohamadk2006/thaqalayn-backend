@@ -478,6 +478,8 @@ def build_contents(question: str, passages: list[dict], history=None, note: str 
     earlier = f"المحادثة السابقة:\n{format_history(history, seen, seen)}\n\n" if history else ""
     note = f"{note}\n\n" if note else ""
     reminder = chat_followup.MORE_REMINDER if more else REMINDER
+    if HIS_RULING_NOTE in note and not more:
+        reminder = HIS_RULING_REMINDER
     return earlier + note + "المقاطع:\n\n" + "\n\n".join(parts) + f"\n\nالسؤال: {question}\n\n{reminder}"
 
 
@@ -1564,6 +1566,8 @@ async def _ask(
         notes.append(ONE_BOOK_NOTE.format(title=about.title))
     if scope:
         notes += [scholars.note(scope.meant), chat_scope.others_note(scope, passages)]
+        if scope.author_ids and result.rewrite.get("about") == "ruling":
+            notes.append(HIS_RULING_NOTE)
     note = "\n\n".join(n for n in notes if n)
     ending = ""
     if scope and scholars.asks_todays_ruling(" ".join([question, *queries]), scope.meant):
@@ -1600,6 +1604,19 @@ def _reply(result: ChatResult, reply: str, say, emit) -> None:
 ONE_BOOK_NOTE = (
     "ملاحظة: يسأل السائل داخل كتاب «{title}» وحده، وكل المقاطع منه. أجب بما في هذا الكتاب فقط، وإن لم تجد "
     "فيها جواباً فقل إنك لم تجده في هذا الكتاب."
+)
+# ... when it asks for the ruling of a scholar it names. What he said of something near, or a
+# general rule of his, was told as his ruling on the very thing asked about.
+HIS_RULING_NOTE = (
+    "ملاحظة: يسأل السائل عن حكم مسألة عند عالم بعينه. إن كان في كلامه حكم هذه المسألة نفسها، ولو بلفظ مرادف أو ضمن "
+    "حكم يشملها بوضوح، فابدأ به كما قاله مع شروطه. وإن لم تجد إلا كلاماً قريباً منها، كجوابه عن مسألة أخرى أو قاعدة "
+    "عامة، فقل في أول جملة إنك لم تجد له في كتب المكتبة حكماً صريحاً فيها، ثم اذكر ما قاله وعن أي شيء قاله. ولا "
+    "تستنتج منه حكماً تنسبه إليه، فلا تقل إنه يجيزها أو يحرّمها أو لا يحرّمها."
+)
+HIS_RULING_REMINDER = (  # in place of REMINDER, whose "begin with the answer" it must not follow
+    "(تذكير: أول جملة في جوابك واحدة من اثنتين: إما حكم المسألة نفسها كما قاله هذا العالم، وإما «لم أجد في كتب "
+    "المكتبة حكماً صريحاً لـ[اسم العالم] في [المسألة]». وكلامه عن تاريخ المسألة أو عن أمر يتصل بها ليس حكماً لها. ثم "
+    "فصّل. لا تذكر «المقاطع» ولا «المصادر المذكورة»: سمِّ الكتاب أو المؤلف.)"
 )
 # ... and with the page the reader has open.
 OPEN_PAGE_NOTE = (
