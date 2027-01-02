@@ -8,6 +8,8 @@ existing decoding patterns extend to search results without a separate contract.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 from app.schemas.catalog import LibraryOut, PageEnvelope, SubjectOut
@@ -65,3 +67,33 @@ class TocSearchResponse(PageEnvelope[TocHit]):
     # _CANDIDATE_CAP matches are ranked, and `total` counts just those -- `capped` says
     # the real number is larger. Narrow the query (or add a filter) to see the rest.
     capped: bool
+
+
+class MatchRange(BaseModel):
+    start: int
+    end: int
+
+
+class NearHit(BaseModel):
+    """One page of GET /api/search/near: a SearchHit with several highlighted words instead
+    of one phrase. `matches` are character offsets into `snippet`, counted like
+    SearchHit.matchStart/matchEnd, in reading order."""
+
+    bookId: str
+    workId: str
+    workTitle: str
+    title: str
+    author: str
+    volume: int | None
+    subjects: list[SubjectOut]
+    libraries: list[LibraryOut]
+    sectionTitle: str | None
+    page: str
+    pageSequence: int
+    snippet: str
+    matches: list[MatchRange]
+
+
+class NearOut(BaseModel):
+    status: Literal["ok", "partial", "none", "too_common", "timeout", "busy", "off"]
+    items: list[NearHit]

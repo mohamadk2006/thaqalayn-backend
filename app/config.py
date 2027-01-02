@@ -144,6 +144,9 @@ class Settings(BaseSettings):
     auth_daily_email_limit: int = 2000
     # What each email service allows per day, for the bars of /admin/stats (only shown there).
     email_daily_limits: str = "cloudflare=2000,brevo=300"
+    # «نتائج قريبة», GET /api/search/near (docs/near_search_api.md). Off: it answers
+    # {"status": "off", "items": []} without touching the database, and the apps hide the group.
+    near_search: bool = False
     # The interactive API docs (/docs, /redoc, /openapi.json). Set API_DOCS=false in
     # production once nobody needs them.
     api_docs: bool = True
